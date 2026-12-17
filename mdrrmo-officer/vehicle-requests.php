@@ -295,7 +295,7 @@ $filtering = $f['q'] !== '' || $f['status'] !== '' || $f['purpose'] !== '' || $f
 
                 <div class="actions">
                     <?php if ($editable): ?>
-                        <button type="submit" name="decision" value="reject" formnovalidate class="btn btn-reject" onclick="return confirm('Reject <?= vr_h($r['request_code']) ?>?')">Reject</button>
+                        <button type="submit" name="decision" value="reject" formnovalidate class="btn btn-reject" data-confirm="Reject <?= vr_h($r['request_code']) ?>?" data-confirm-title="Reject request" data-confirm-ok="Reject" data-confirm-style="danger">Reject</button>
                     <?php endif; ?>
                     <button type="button" class="btn btn-light" onclick="closeModal('<?= $mid ?>')"><?= $primary ? 'Cancel' : 'Close' ?></button>
                     <?php if ($primary): ?>

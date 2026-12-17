@@ -3,9 +3,9 @@ require_once '../includes/access.php'; require_page_access();
 require '../includes/layout.php';
 require_once '../includes/dashboard.php';
 
-// A Social Worker only ever sees their own barangay (users.address), same as the other SW pages.
+// A Social Worker only ever sees their own barangay (users.barangay_id), same as the other SW pages.
 $currentUser = db_user_with_barangay($_SESSION['user']['id'] ?? null);
-$myBarangay  = trim((string) ($currentUser['address'] ?? ''));
+$myBarangay  = trim((string) ($currentUser['barangay'] ?? ''));
 
 if ($myBarangay !== '') dash_live_endpoint($myBarangay);   // ?live=1 -> JSON for the Live Evacuee Count card
 

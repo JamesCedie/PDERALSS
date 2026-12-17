@@ -59,7 +59,7 @@ foreach ($ctx['alerts'] as $a) $notes[] = [$a[1], $a[2], 'Live', $tones[$a[0]] ?
             </select>
         </div>
         <div class="actions">
-            <button class="btn btn-primary" onclick="alert('Notification settings saved.')">Save Settings</button>
+            <button class="btn btn-primary" onclick="swAlert('Notification settings saved.', 'success')">Save Settings</button>
         </div>
     </div>
 </div>

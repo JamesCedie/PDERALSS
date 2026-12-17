@@ -189,14 +189,13 @@ function brgy_name(?int $id): string
 
 /**
  * A users row with the assigned barangay resolved:
- *   $u['barangay_id'] (int|null) and $u['address'] (barangay name, '' when none).
- * 'address' is kept as the key so the Social Worker pages keep reading the barangay NAME from it.
+ *   $u['barangay_id'] (int|null) and $u['barangay'] (barangay name, '' when none).
  */
 function db_user_with_barangay($userId): ?array
 {
     $u = db_select_one('users', 'user_id = ?', [$userId]);
     if (!$u) return null;
-    $u['address'] = !empty($u['barangay_id']) ? brgy_name((int) $u['barangay_id']) : '';
+    $u['barangay'] = !empty($u['barangay_id']) ? brgy_name((int) $u['barangay_id']) : '';
     return $u;
 }
 
@@ -287,5 +286,144 @@ if (!function_exists('today_ph')) {
     function today_ph(): string
     {
         return (new DateTimeImmutable('now', new DateTimeZone('Asia/Manila')))->format('Y-m-d');
+    }
+}
+
+/**
+ * Age in whole years from a Y-m-d date of birth, as of today in Philippine time.
+ * Returns null when the date is empty, not a real date, or in the future.
+ */
+if (!function_exists('age_from_dob')) {
+    function age_from_dob(?string $dob): ?int
+    {
+        $dob = trim((string) $dob);
+        if ($dob === '') return null;
+        $tz = new DateTimeZone('Asia/Manila');
+        $d  = DateTimeImmutable::createFromFormat('!Y-m-d', $dob, $tz);
+        if (!$d || $d->format('Y-m-d') !== $dob) return null;
+        $today = new DateTimeImmutable(today_ph(), $tz);
+        if ($d > $today) return null;
+        return $d->diff($today)->y;
+    }
+}
+
+/** Age to display: computed from the date of birth when known, else the stored (legacy) age. */
+if (!function_exists('person_age')) {
+    function person_age(?string $dob, $storedAge = null): ?int
+    {
+        $a = age_from_dob($dob);
+        if ($a !== null) return $a;
+        return ($storedAge === null || $storedAge === '') ? null : (int) $storedAge;
+    }
+}
+
+/**
+ * SQL expression for a person's current age: from the date of birth when present,
+ * otherwise the stored age. e.g. sql_age('h.date_of_birth', 'h.age')
+ * Never pass user input here - column names only.
+ */
+if (!function_exists('sql_age')) {
+    function sql_age(string $dobCol, string $ageCol): string
+    {
+        return "COALESCE(DATE_PART('year', AGE((NOW() AT TIME ZONE 'Asia/Manila')::date, {$dobCol}))::int, {$ageCol})";
+    }
+}
+
+/**
+ * Duplicate-person detection. Two records are the same person when first name,
+ * middle name, last name and date of birth all match, ignoring letter case and extra
+ * spaces. The check covers every barangay, household heads and family members alike.
+ */
+if (!function_exists('person_norm')) {
+    function person_norm(?string $s): string
+    {
+        return mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', (string) $s)));
+    }
+}
+
+/** SQL twin of person_norm() - column names only, never user input. */
+if (!function_exists('person_sql_norm')) {
+    function person_sql_norm(string $col): string
+    {
+        return "lower(regexp_replace(btrim(COALESCE({$col}, '')), '\\s+', ' ', 'g'))";
+    }
+}
+
+/**
+ * Find an already-recorded person matching the name + date of birth, or null.
+ * $skipHouseholdId / $skipCompositionId leave out the record being edited.
+ * Result: kind ('head'|'member'), household_id, composition_id, relationship,
+ *         barangay_id, barangay, head_name, person_name, date_of_birth.
+ */
+if (!function_exists('find_duplicate_person')) {
+    function find_duplicate_person(string $first, ?string $middle, string $last, string $dob,
+                                   ?int $skipHouseholdId = null, ?int $skipCompositionId = null): ?array
+    {
+        if (age_from_dob($dob) === null) return null;
+        $f = person_norm($first); $m = person_norm($middle); $l = person_norm($last);
+        if ($f === '' || $l === '') return null;
+
+        $sql = "SELECT 'head' AS kind, h.household_id, NULL AS composition_id, '' AS relationship,
+                       h.barangay_id, b.name AS barangay, h.date_of_birth,
+                       concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS person_name,
+                       concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS head_name
+                FROM household h JOIN barangays b ON b.barangay_id = h.barangay_id
+                WHERE " . person_sql_norm('h.firstname') . " = ? AND " . person_sql_norm('h.middlename') . " = ?
+                  AND " . person_sql_norm('h.lastname') . " = ? AND h.date_of_birth = ?";
+        $p = [$f, $m, $l, $dob];
+        if ($skipHouseholdId) { $sql .= ' AND h.household_id <> ?'; $p[] = $skipHouseholdId; }
+        $r = db_query($sql . ' LIMIT 1', $p)->fetch();
+        if ($r) return $r;
+
+        $sql = "SELECT 'member' AS kind, h.household_id, f.composition_id, COALESCE(f.relationship, '') AS relationship,
+                       h.barangay_id, b.name AS barangay, f.date_of_birth,
+                       concat_ws(' ', f.first_name, f.middle_name, f.last_name) AS person_name,
+                       concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS head_name
+                FROM family_composition f
+                JOIN household h ON h.household_id = f.household_id
+                JOIN barangays b ON b.barangay_id = h.barangay_id
+                WHERE " . person_sql_norm('f.first_name') . " = ? AND " . person_sql_norm('f.middle_name') . " = ?
+                  AND " . person_sql_norm('f.last_name') . " = ? AND f.date_of_birth = ?";
+        $p = [$f, $m, $l, $dob];
+        if ($skipCompositionId) { $sql .= ' AND f.composition_id <> ?'; $p[] = $skipCompositionId; }
+        return db_query($sql . ' LIMIT 1', $p)->fetch() ?: null;
+    }
+}
+
+/**
+ * People already recorded with the SAME name but a DIFFERENT (or missing) date of birth.
+ * Used for the soft "is this a different person?" warning - it never blocks a save.
+ * Up to $limit matches, same shape as find_duplicate_person().
+ */
+if (!function_exists('find_similar_people')) {
+    function find_similar_people(string $first, ?string $middle, string $last, string $dob,
+                                 ?int $skipHouseholdId = null, ?int $skipCompositionId = null, int $limit = 3): array
+    {
+        $f = person_norm($first); $m = person_norm($middle); $l = person_norm($last);
+        if ($f === '' || $l === '') return [];
+
+        $headSql = "SELECT 'head' AS kind, h.household_id, NULL AS composition_id, '' AS relationship,
+                           h.barangay_id, b.name AS barangay, h.date_of_birth,
+                           concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS person_name,
+                           concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS head_name
+                    FROM household h JOIN barangays b ON b.barangay_id = h.barangay_id
+                    WHERE " . person_sql_norm('h.firstname') . " = ? AND " . person_sql_norm('h.middlename') . " = ?
+                      AND " . person_sql_norm('h.lastname') . " = ? AND h.date_of_birth IS DISTINCT FROM ?::date";
+        $p = [$f, $m, $l, $dob];
+        if ($skipHouseholdId) { $headSql .= ' AND h.household_id <> ?'; $p[] = $skipHouseholdId; }
+
+        $memSql = "SELECT 'member' AS kind, h.household_id, f.composition_id, COALESCE(f.relationship, '') AS relationship,
+                          h.barangay_id, b.name AS barangay, f.date_of_birth,
+                          concat_ws(' ', f.first_name, f.middle_name, f.last_name) AS person_name,
+                          concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS head_name
+                   FROM family_composition f
+                   JOIN household h ON h.household_id = f.household_id
+                   JOIN barangays b ON b.barangay_id = h.barangay_id
+                   WHERE " . person_sql_norm('f.first_name') . " = ? AND " . person_sql_norm('f.middle_name') . " = ?
+                     AND " . person_sql_norm('f.last_name') . " = ? AND f.date_of_birth IS DISTINCT FROM ?::date";
+        $p = array_merge($p, [$f, $m, $l, $dob]);
+        if ($skipCompositionId) { $memSql .= ' AND f.composition_id <> ?'; $p[] = $skipCompositionId; }
+
+        return db_query("({$headSql}) UNION ALL ({$memSql}) LIMIT " . max(1, $limit), $p)->fetchAll();
     }
 }

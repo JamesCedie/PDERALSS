@@ -560,9 +560,11 @@ document.addEventListener('DOMContentLoaded', function () {
         sending = true;
         var submitBtn = form.querySelector('.actions .btn-primary');
         if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Submitting…'; }
+        if (window.swLoading) swLoading.show('Submitting assessment…');
         fetch(location.href, { method: 'POST', body: fd, credentials: 'same-origin' })
             .then(function () { window.location.href = 'damage-assessment.php' + location.search; })
             .catch(function () {
+                if (window.swLoading) swLoading.hide();
                 sending = false;
                 if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Submit Assessment'; }
                 showToast('Network error while submitting. Please try again.', 'danger');

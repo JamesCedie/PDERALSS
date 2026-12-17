@@ -7,7 +7,7 @@ db_ensure_evac_center_status_table();
 db_ensure_evacuee_members();
 
 $currentUser         = db_user_with_barangay($_SESSION['user']['id'] ?? null);
-$socialWorkerAddress = $currentUser['address'] ?? '';
+$myBarangay = $currentUser['barangay'] ?? '';
 $myBarangayId        = (int) ($currentUser['barangay_id'] ?? 0);
 // The Social Worker's evacuation center (one center per barangay).
 $myCenterId = $myBarangayId
@@ -236,7 +236,7 @@ $eventIsActive = $currentEvent && ($currentEvent['status'] ?? 'Active') === 'Act
 <div class="md-page">
 <div class="sw-section-head">
     <?php if ($currentEvent): ?>
-        <div class="sw-event-label">Event:<strong><?= md_h($currentEvent['event_name']) ?> · <?= md_h(md_short_barangay((string) $socialWorkerAddress)) ?></strong></div>
+        <div class="sw-event-label">Event:<strong><?= md_h($currentEvent['event_name']) ?> · <?= md_h(md_short_barangay((string) $myBarangay)) ?></strong></div>
     <?php endif; ?>
     <?php if ($eventIsActive): ?>
         <?php if ($centerStatus === 'Full'): ?>
@@ -269,7 +269,7 @@ $eventIsActive = $currentEvent && ($currentEvent['status'] ?? 'Active') === 'Act
         <div class="sw-status-form"><?= status_badge($centerStatus) ?></div>
     <?php endif; ?>
 
-    <?php if ($centerStatus === 'Full'): ?><div class="sw-inline-alert sw-inline-error">This center is Full — adding evacuees is disabled. Set the status to Available to add more.</div><?php endif; ?>
+    <?php if ($centerStatus === 'Full'): ?><div class="sw-inline-alert sw-inline-error" data-inline>This center is Full — adding evacuees is disabled. Set the status to Available to add more.</div><?php endif; ?>
 
     <div class="grid g3 md-stats">
         <div class="card sw-summary-card"><div class="stat-label">Current Count in Center</div><div class="stat-value"><?= htmlspecialchars($currentPeople) ?></div></div>
@@ -307,7 +307,7 @@ $eventIsActive = $currentEvent && ($currentEvent['status'] ?? 'Active') === 'Act
                             <td><?= $e['time_out'] ? htmlspecialchars(date('M d, Y H:i', strtotime($e['time_out']))) : '' ?></td>
                             <td>
                                 <?php if ($e['time_out'] === null && $eventIsActive): ?>
-                                    <form method="post" style="margin:0;" onsubmit="return confirm('Record time out for this evacuee now?');">
+                                    <form method="post" style="margin:0;" data-confirm="Record time out for this evacuee now?" data-confirm-title="Record time out" data-confirm-ok="Record time out">
                                         <?= md_csrf_field() ?>
                                         <input type="hidden" name="time_out_evacuee" value="1">
                                         <input type="hidden" name="evacuee_id" value="<?= (int) $e['evacuee_id'] ?>">

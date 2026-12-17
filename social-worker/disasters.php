@@ -6,7 +6,7 @@ db_ensure_disaster_event_status();
 db_ensure_casualties_table();
 
 $currentUser         = db_user_with_barangay($_SESSION['user']['id'] ?? null);
-$socialWorkerAddress = $currentUser['address'] ?? '';
+$myBarangay = $currentUser['barangay'] ?? '';
 
 require '../includes/layout.php';
 page_start('Disaster Events');

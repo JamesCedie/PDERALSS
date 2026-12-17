@@ -110,7 +110,7 @@ function dromic_families(int $eventId, string $scope, ?int $barangayId = null): 
     try {
         if ($scope === 'inside') {
             $sql = "SELECT x.evacuee_id, x.household_id, x.composition_id, x.name, c.center_name, b.name AS barangay,
-                           CASE WHEN x.composition_id IS NOT NULL THEN fc.age WHEN x.household_id IS NOT NULL THEN h.age ELSE x.age END AS age,
+                           CASE WHEN x.composition_id IS NOT NULL THEN ".sql_age('fc.date_of_birth','fc.age')." WHEN x.household_id IS NOT NULL THEN ".sql_age('h.date_of_birth','h.age')." ELSE x.age END AS age,
                            CASE WHEN x.composition_id IS NOT NULL THEN fc.sex WHEN x.household_id IS NOT NULL THEN h.sex ELSE x.sex END AS sex,
                            concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS head_name
                     FROM evacuation_evacuees x
@@ -132,7 +132,7 @@ function dromic_families(int $eventId, string $scope, ?int $barangayId = null): 
                 else                               $fams[$key]['head'] = $person;     // head, or a walk-in with no household
             }
         } else {
-            $sql = "SELECT o.household_id, b.name AS barangay, h.age, h.sex,
+            $sql = "SELECT o.household_id, b.name AS barangay, ".sql_age('h.date_of_birth','h.age')." AS age, h.sex,
                            concat_ws(' ', h.firstname, h.middlename, h.lastname, h.nameextension) AS head_name
                     FROM outside_evacuation_families o
                     JOIN household h ON h.household_id = o.household_id
@@ -145,7 +145,7 @@ function dromic_families(int $eventId, string $scope, ?int $barangayId = null): 
                 $fams['h' . $r['household_id']] = ['area' => 'Outside Evacuation Center', 'barangay' => (string) $r['barangay'],
                     'head_name' => $norm($r['head_name']), 'head' => dromic_person((string) $r['head_name'], $r['age'], $r['sex']), 'deps' => []];
             }
-            $sql = "SELECT f.household_id, concat_ws(' ', f.first_name, f.middle_name, f.last_name) AS name, f.age, f.sex
+            $sql = "SELECT f.household_id, concat_ws(' ', f.first_name, f.middle_name, f.last_name) AS name, ".sql_age('f.date_of_birth','f.age')." AS age, f.sex
                     FROM family_composition f
                     JOIN outside_evacuation_families o ON o.household_id = f.household_id
                     WHERE o.event_id = ?";
@@ -236,7 +236,7 @@ function dromic_summary(int $eventId, ?int $barangayId = null): array
  */
 function dromic_casualties(int $eventId, ?string $type, ?int $barangayId = null): array
 {
-    $sql = "SELECT c.casualty_id, c.name, c.last_name, c.first_name, c.middle_initial, c.age, c.sex, c.address,
+    $sql = "SELECT c.casualty_id, c.name, c.last_name, c.first_name, c.middle_initial, c.age, c.sex, c.purok_street,
                    c.cause, c.notes, c.type, b.name AS barangay
             FROM casualties c JOIN barangays b ON b.barangay_id = c.barangay_id
             WHERE c.event_id = ?";

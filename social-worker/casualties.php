@@ -7,7 +7,7 @@ db_ensure_casualties_table();
 
 $eventId = (int) ($_GET['event_id'] ?? $_POST['event_id'] ?? 0);
 $currentUser = db_user_with_barangay($_SESSION['user']['id'] ?? null);
-$socialWorkerAddress = trim($currentUser['address'] ?? '');
+$myBarangay = trim($currentUser['barangay'] ?? '');
 $currentEvent = $eventId ? db_select_one('disaster_events', 'event_id = ?', [$eventId]) : null;
 $successMsg = $_SESSION['casualty_success'] ?? null;
 $errorMsg = null;
@@ -24,16 +24,18 @@ if (isset($_GET['search_resident'])) {
     if (strlen($q) < 2 || !$myBarangayId) { echo json_encode([]); exit; }
     $like = '%' . preg_replace('/\s+/', ' ', $q) . '%';
 
-    // Names already recorded as casualties for this event (so the same person is not added twice)
-    $recorded = [];
+    // People already recorded as casualties for this event, by record (not by name), so the same person is not added twice
+    // and two different residents who share a name do not block each other.
+    $recorded = ['h' => [], 'c' => []];
     if ($eventId) {
-        foreach (db_query('SELECT name FROM public.casualties WHERE event_id = ? AND barangay_id = ?', [$eventId, $myBarangayId])->fetchAll() as $x) {
-            $recorded[mb_strtolower(preg_replace('/\s+/', ' ', trim((string) $x['name'])))] = true;
+        foreach (db_query('SELECT household_id, composition_id FROM public.casualties WHERE event_id = ?', [$eventId])->fetchAll() as $x) {
+            if ($x['composition_id']) $recorded['c'][(int) $x['composition_id']] = true;
+            elseif ($x['household_id']) $recorded['h'][(int) $x['household_id']] = true;
         }
     }
     $out = [];
     $heads = db_query(
-        "SELECT household_id, firstname, middlename, lastname, nameextension, age, sex, address
+        "SELECT household_id, firstname, middlename, lastname, nameextension, ".sql_age('date_of_birth','age')." AS age, sex, purok_street
          FROM household
          WHERE barangay_id = ? AND concat_ws(' ', firstname, middlename, lastname, nameextension) ILIKE ?
          ORDER BY lastname ASC LIMIT 10", [$myBarangayId, $like])->fetchAll();
@@ -42,11 +44,11 @@ if (isset($_GET['search_resident'])) {
         $out[] = ['type' => 'head', 'id' => (int) $r['household_id'], 'composition_id' => 0, 'name' => $nm, 'head' => '',
                   'first' => (string) $r['firstname'], 'mi' => mb_strtoupper(mb_substr((string) $r['middlename'], 0, 1)),
                   'last' => $joinName([$r['lastname'], $r['nameextension']]),
-                  'age' => $r['age'] !== null ? (int) $r['age'] : null, 'sex' => $sexOf($r['sex']), 'address' => trim((string) $r['address']),
-                  'done' => isset($recorded[mb_strtolower($nm)])];
+                  'age' => $r['age'] !== null ? (int) $r['age'] : null, 'sex' => $sexOf($r['sex']), 'purok_street' => trim((string) $r['purok_street']),
+                  'done' => isset($recorded['h'][(int) $r['household_id']])];
     }
     $members = db_query(
-        "SELECT f.composition_id, f.household_id, f.first_name, f.middle_name, f.last_name, f.relationship, f.age, f.sex, h.address,
+        "SELECT f.composition_id, f.household_id, f.first_name, f.middle_name, f.last_name, f.relationship, ".sql_age('f.date_of_birth','f.age')." AS age, f.sex, h.purok_street,
                 h.firstname, h.middlename, h.lastname, h.nameextension
          FROM family_composition f JOIN household h ON h.household_id = f.household_id
          WHERE h.barangay_id = ? AND concat_ws(' ', f.first_name, f.middle_name, f.last_name) ILIKE ?
@@ -57,8 +59,8 @@ if (isset($_GET['search_resident'])) {
                   'head' => $joinName([$r['firstname'], $r['middlename'], $r['lastname'], $r['nameextension']]),
                   'relationship' => (string) ($r['relationship'] ?? ''),
                   'first' => (string) $r['first_name'], 'mi' => mb_strtoupper(mb_substr((string) $r['middle_name'], 0, 1)), 'last' => (string) $r['last_name'],
-                  'age' => $r['age'] !== null ? (int) $r['age'] : null, 'sex' => $sexOf($r['sex']), 'address' => trim((string) $r['address']),
-                  'done' => isset($recorded[mb_strtolower($nm)])];
+                  'age' => $r['age'] !== null ? (int) $r['age'] : null, 'sex' => $sexOf($r['sex']), 'purok_street' => trim((string) $r['purok_street']),
+                  'done' => isset($recorded['c'][(int) $r['composition_id']])];
     }
     echo json_encode($out);
     exit;
@@ -73,23 +75,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_c
     $severity      = 'Minor';
     $allowedTypes  = ['Fatality', 'Missing', 'Injured'];
 
-    // DROMIC Form 3 fields (typed in for people who are not in the household registry)
+    // DROMIC Form 3 fields. For a registered resident they come from the record; typed values are only used for details the record lacks.
     $first  = trim((string) ($_POST['first_name'] ?? ''));
     $last   = trim((string) ($_POST['last_name'] ?? ''));
     $mi     = mb_strtoupper(mb_substr(trim((string) ($_POST['middle_initial'] ?? '')), 0, 1));
     $rawAge = trim((string) ($_POST['age'] ?? ''));
     $age    = (ctype_digit($rawAge) && (int) $rawAge <= 120) ? (int) $rawAge : null;
     $sex    = $sexOf($_POST['sex'] ?? '');
-    $addr   = mb_substr(trim((string) ($_POST['address'] ?? '')), 0, 150);
+    $addr   = mb_substr(trim((string) ($_POST['purok_street'] ?? '')), 0, 150);
     $cause  = mb_substr(trim((string) ($_POST['cause'] ?? '')), 0, 150);
     $notes  = mb_substr(trim((string) ($_POST['notes'] ?? '')), 0, 255);   // printed as "Remarks"
     $name   = '';
     $r      = null;
 
-    // A registered resident: trust the database (not the form) for the name, age, sex and address.
+    // A registered resident: trust the database (not the form) for the name, age, sex and purok/street.
     if ($householdId) {
         if ($compositionId) {
-            $r = db_query('SELECT f.first_name, f.middle_name, f.last_name, f.age, f.sex, h.address
+            $r = db_query('SELECT f.first_name, f.middle_name, f.last_name, '.sql_age('f.date_of_birth','f.age').' AS age, f.sex, h.purok_street
                            FROM family_composition f JOIN household h ON h.household_id = f.household_id
                            WHERE f.composition_id = ? AND f.household_id = ? AND h.barangay_id = ?', [$compositionId, $householdId, $myBarangayId])->fetch();
             if ($r) {
@@ -97,7 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_c
                 $first = (string) $r['first_name']; $last = (string) $r['last_name']; $mi = mb_strtoupper(mb_substr((string) $r['middle_name'], 0, 1));
             }
         } else {
-            $r = db_query('SELECT firstname, middlename, lastname, nameextension, age, sex, address FROM household WHERE household_id = ? AND barangay_id = ?', [$householdId, $myBarangayId])->fetch();
+            $r = db_query('SELECT firstname, middlename, lastname, nameextension, '.sql_age('date_of_birth','age').' AS age, sex, purok_street FROM household WHERE household_id = ? AND barangay_id = ?', [$householdId, $myBarangayId])->fetch();
             if ($r) {
                 $name  = $joinName([$r['firstname'], $r['middlename'], $r['lastname'], $r['nameextension']]);
                 $first = (string) $r['firstname']; $last = $joinName([$r['lastname'], $r['nameextension']]); $mi = mb_strtoupper(mb_substr((string) $r['middlename'], 0, 1));
@@ -106,20 +108,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_c
         if ($r) {   // database values win; the typed values are only used when the record has none
             if ($r['age'] !== null) $age = (int) $r['age'];
             if ($sexOf($r['sex']) !== '') $sex = $sexOf($r['sex']);
-            if (trim((string) $r['address']) !== '') $addr = trim((string) $r['address']);
+            if (trim((string) $r['purok_street']) !== '') $addr = trim((string) $r['purok_street']);
         }
-    } else {
-        $name = $joinName([$first, $mi !== '' ? $mi . '.' : '', $last]);
+    }
+
+    // One casualty record per person per event.
+    $alreadyRecorded = false;
+    if ($r && $eventId) {
+        $alreadyRecorded = $compositionId
+            ? (bool) db_query('SELECT 1 FROM public.casualties WHERE event_id = ? AND composition_id = ? LIMIT 1', [$eventId, $compositionId])->fetchColumn()
+            : (bool) db_query('SELECT 1 FROM public.casualties WHERE event_id = ? AND household_id = ? AND composition_id IS NULL LIMIT 1', [$eventId, $householdId])->fetchColumn();
     }
 
     if (!$currentEvent) {
         $errorMsg = 'The selected disaster event could not be found.';
     } elseif (($currentEvent['status'] ?? 'Active') !== 'Active') {
         $errorMsg = 'This disaster event is already marked as Passed and can no longer receive new casualty records.';
-    } elseif (!$socialWorkerAddress) {
-        $errorMsg = 'Your account has no barangay/address assigned. Please contact an MDRRMO Officer.';
-    } elseif ($name === '' || ($householdId === 0 && ($first === '' || $last === '')) || !in_array($type, $allowedTypes, true) || $date === '') {
-        $errorMsg = 'Please select a resident (or enter the first and last name), then choose a Type and Date.';
+    } elseif (!$myBarangay) {
+        $errorMsg = 'Your account has no barangay assigned. Please contact an MDRRMO Officer.';
+    } elseif ($householdId === 0 || !$r) {
+        $errorMsg = 'Please search for and select a registered resident. Only registered residents can be recorded as casualties.';
+    } elseif ($alreadyRecorded) {
+        $errorMsg = $name . ' is already recorded as a casualty for this event.';
+    } elseif (!in_array($type, $allowedTypes, true) || $date === '') {
+        $errorMsg = 'Please choose a Type and Date.';
     } elseif ($age === null || $sex === '') {
         $errorMsg = 'Age and sex are required for the casualty masterlist (DROMIC Form 3).';
     } elseif ($type !== 'Missing' && $cause === '') {
@@ -142,7 +154,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_c
                 'middle_initial' => $mi ?: null,
                 'age'            => $age,
                 'sex'            => $sex,
-                'address'        => $addr ?: null,
+                'purok_street'   => $addr ?: null,
                 'cause'          => $cause ?: null,
                 'notes'          => $notes ?: null,
                 'added_by'       => $_SESSION['user']['id'] ?? null,
@@ -151,13 +163,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_c
             header('Location: casualties.php?event_id=' . urlencode((string)$eventId));
             exit;
         } catch (Throwable $e) {
-            error_log('PDERALSS casualty save failed: ' . $e->getMessage());
-            $errorMsg = 'The casualty record could not be saved. Please try again.';
+            if ($e instanceof PDOException && $e->getCode() === '23505') {   // the database's own one-per-person rule
+                $errorMsg = $name . ' is already recorded as a casualty for this event.';
+            } else {
+                error_log('PDERALSS casualty save failed: ' . $e->getMessage());
+                $errorMsg = 'The casualty record could not be saved. Please try again.';
+            }
         }
     }
 }
 
-$rows = $eventId && $socialWorkerAddress
+$rows = $eventId && $myBarangay
     ? db_query(
         'SELECT casualty_id, name, type, severity, date, notes, age, sex, cause FROM public.casualties WHERE event_id = ? AND barangay_id = ? ORDER BY date DESC, casualty_id DESC',
         [$eventId, (int) $currentUser['barangay_id']]
@@ -181,7 +197,7 @@ page_start('Casualty Recording');
 <div class="md-page">
 <div class="sw-section-head">
     <div class="sw-event-label">
-        Event:<strong><?= md_h(($currentEvent['event_name'] ?? 'No event selected') . ($currentEvent ? ' · ' . ($socialWorkerAddress ? md_short_barangay($socialWorkerAddress) : 'No barangay assigned') : '')) ?></strong>
+        Event:<strong><?= md_h(($currentEvent['event_name'] ?? 'No event selected') . ($currentEvent ? ' · ' . ($myBarangay ? md_short_barangay($myBarangay) : 'No barangay assigned') : '')) ?></strong>
     </div>
     <?php if ($currentEvent && ($currentEvent['status'] ?? 'Active') === 'Active'): ?>
         <button class="btn btn-primary" onclick="openModal('casualtyModal')">Add Casualty</button>
@@ -254,8 +270,8 @@ page_start('Casualty Recording');
             </div>
             <div id="casSearchResults" class="sw-resident-results"></div>
             <div id="casNoResults" class="sw-no-results" style="display:none;">
-                <div>No results found.</div>
-                <button type="button" onclick="showCasualtyForm(null)" class="btn btn-primary">Add New Casualty Record</button>
+                <div>No registered resident found.</div>
+                <div class="mini" style="margin-top:6px;">Only registered residents can be recorded as casualties. Register the household first, then search again.</div>
             </div>
         </div>
 
@@ -265,15 +281,17 @@ page_start('Casualty Recording');
                 <input type="hidden" name="event_id" value="<?= htmlspecialchars((string)$eventId) ?>">
                 <input type="hidden" name="household_id" id="casHouseholdId" value="">
                 <input type="hidden" name="composition_id" id="casCompositionId" value="">
-                                    <div class="form-grid mb">
+                <div class="cas-section-label" id="casPersonLabel">Resident Information <small id="casPersonHint"></small></div>
+                <div class="form-grid mb">
                     <div class="field"><label>Last Name</label><input name="last_name" id="casLast" required></div>
                     <div class="field"><label>First Name</label><input name="first_name" id="casFirst" required></div>
                     <div class="field"><label>MI</label><input name="middle_initial" id="casMi" maxlength="1"></div>
                     <div class="field"><label>Age</label><input type="number" name="age" id="casAge" min="0" max="120" step="1" inputmode="numeric" required></div>
                     <div class="field"><label>Sex</label><select name="sex" id="casSex" required><option value="" selected disabled>Select sex</option><option value="Male">Male</option><option value="Female">Female</option></select></div>
-                    <div class="field"><label>Address (Sitio/Purok/Zone/Street)</label><input name="address" id="casAddr" maxlength="150"></div>
+                    <div class="field"><label>Purok / Sitio / Street</label><input name="purok_street" id="casAddr" maxlength="150"></div>
                 </div>
                 <div class="mini mb" id="casFamilyNote" style="display:none;"></div>
+                <div class="cas-section-label">Casualty Details <small>(fill in)</small></div>
                 <div class="field mb"><label>Type</label><select name="type" required><option value="" selected disabled>Select type</option><option value="Injured">Injured</option><option value="Missing">Missing</option><option value="Fatality">Fatality</option></select></div>
                     <div class="field mb"><label>Date</label><input name="date" type="date" required max="<?= htmlspecialchars(today_ph()) ?>" value="<?= htmlspecialchars(date('Y-m-d')) ?>"></div>
                 <div class="field mb"><label>Cause of Death / Injury</label><input name="cause" id="casCause" maxlength="150" placeholder="e.g. Drowning, fallen debris (optional for Missing)"></div>
@@ -303,32 +321,44 @@ function setCasualtyPerson(d) {
     document.getElementById('casHouseholdId').value = d ? d.id : '';
     document.getElementById('casCompositionId').value = (d && d.type === 'member') ? d.composition_id : '';
     // A registered resident's details come from the record; empty ones stay editable.
-    function put(id, val, lock) { var el = document.getElementById(id); el.value = (val === null || val === undefined) ? '' : val; el.readOnly = !!lock; }
+    function put(id, val, lock) {
+        var el = document.getElementById(id);
+        el.value = (val === null || val === undefined) ? '' : val;
+        el.readOnly = !!lock;
+        el.classList.toggle('is-locked', !!lock);
+        el.tabIndex = lock ? -1 : 0;   // view-only fields are skipped when tabbing
+    }
     put('casFirst', d ? d.first : '', !!d);
     put('casMi',    d ? d.mi : '',    !!d);
     put('casLast',  d ? d.last : '',  !!d);
     put('casAge',   d ? d.age : '',   !!(d && d.age !== null));
-    put('casAddr',  d ? d.address : '', !!(d && d.address));
+    put('casAddr',  d ? d.purok_street : '', !!(d && d.purok_street));
     var sx = document.getElementById('casSex');
     sx.value = (d && d.sex) ? d.sex : '';
     sx.disabled = !!(d && d.sex);            // the server uses the saved value
+    sx.classList.toggle('is-locked', sx.disabled);
+    var hint = document.getElementById('casPersonHint');
+    if (!d) hint.textContent = '';
+    else if (document.querySelectorAll('#casualtyForm .is-locked').length < 6) hint.textContent = '(view only \u2014 blank fields are missing from the record, please fill them in)';
+    else hint.textContent = '(view only)';
     document.getElementById('casCause').value = '';
     document.getElementById('casNotes').value = '';
     note.style.display = (d && d.type === 'member') ? 'block' : 'none';
     note.textContent = (d && d.type === 'member') ? 'Family member of ' + d.head + (d.relationship ? ' (' + d.relationship + ')' : '') : '';
 }
 function showCasualtyForm(d) {
+    if (!d) return;   // casualties are limited to registered residents
     setCasualtyPerson(d);
-    if (!d) {   // not in the registry: split what was typed in the search box into first / last name
-        var parts = document.getElementById('casResidentSearch').value.trim().split(/\s+/).filter(Boolean);
-        document.getElementById('casLast').value  = parts.length > 1 ? parts.pop() : '';
-        document.getElementById('casFirst').value = parts.join(' ');
-    }
     document.getElementById('casSearchPhase').style.display = 'none';
     document.getElementById('casFormPhase').style.display = 'block';
     document.getElementById('casModalTitle').textContent = 'Add Casualty';
     var first = document.querySelector('#casualtyForm [name=type]'); if (first) first.focus();
 }
+document.getElementById('casualtyForm').addEventListener('submit', function (e) {
+    if (this.dataset.busy) { e.preventDefault(); return; }   // a double-click must not save the record twice
+    this.dataset.busy = '1';
+    var b = this.querySelector('button[type=submit]'); b.disabled = true; b.textContent = 'Saving\u2026';
+});
 function backToCasualtySearch() {
     setCasualtyPerson(null);
     document.getElementById('casFormPhase').style.display = 'none';

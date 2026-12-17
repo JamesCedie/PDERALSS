@@ -230,7 +230,7 @@ function dromic_render_form3(array $rows, array $ctx): string
     $asOf = $ctx['asOf'];
     $body = '';
     foreach ($rows as $r) {
-        $addr = trim((string) ($r['address'] ?? ''));
+        $addr = trim((string) ($r['purok_street'] ?? ''));
         if ($ctx['showBrgy']) $addr = trim($addr . ($addr !== '' ? ', ' : '') . md_short_barangay((string) $r['barangay']));
         // One combined list: the Dead / Injured / Missing status is shown first in REMARKS (the paper form has no separate column).
         $status  = DROMIC_CASUALTY_TYPES[$r['type'] ?? ''] ?? '';

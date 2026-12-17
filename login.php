@@ -191,11 +191,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['lookup_username'])) 
             <p class="auth-form-sub">Enter your account details to continue.</p>
 
             <?php if ($reason === 'session'): ?>
-                <div class="alert alert-warning mb">This account was logged in from another device. Please log in again.</div>
+                <div class="alert alert-warning mb" data-inline>This account was logged in from another device. Please log in again.</div>
             <?php endif; ?>
 
             <?php if ($error): ?>
-                <div class="alert alert-danger mb"><?= htmlspecialchars($error) ?></div>
+                <div class="alert alert-danger mb" data-inline><?= htmlspecialchars($error) ?></div>
             <?php endif; ?>
 
             <form method="post">

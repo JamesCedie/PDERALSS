@@ -7,7 +7,7 @@ if (($_SESSION['user']['role'] ?? '') !== 'MDRRMO Officer') {
     exit('Access denied.');
 }
 
-const EDU_OPTIONS   = ['Elementary', 'Highschool Undergraduate', 'Highschool Graduate', 'College Undergraduate', 'College Graduate'];
+const EDU_OPTIONS   = ['None', 'Elementary', 'Highschool Undergraduate', 'Highschool Graduate', 'College Undergraduate', 'College Graduate'];
 const CIVIL_OPTIONS = ['Married', 'Single', 'Widowed', 'Separated'];
 
 function h($v): string { return htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8'); }
@@ -215,7 +215,7 @@ if ($selected !== null) {
             <div class="sw-view-item"><label>Middle Name</label><div><?= h($row['middlename'] ?: 'N/A') ?></div></div>
             <div class="sw-view-item"><label>Last Name</label><div><?= h($row['lastname']) ?></div></div>
             <div class="sw-view-item"><label>Name Extension</label><div><?= h($row['nameextension'] ?: 'N/A') ?></div></div>
-            <div class="sw-view-item"><label>Age</label><div><?= h($row['age'] ?? '—') ?></div></div>
+            <div class="sw-view-item"><label>Age</label><div><?= h(person_age($row['date_of_birth'] ?? null, $row['age'] ?? null) ?? '—') ?></div></div>
             <div class="sw-view-item"><label>Sex</label><div><?= h(sex_label($row['sex'] ?? null)) ?></div></div>
             <div class="sw-view-item"><label>Civil Status</label><div><?= h($row['civil_status'] ?: '—') ?></div></div>
             <div class="sw-view-item"><label>Educational Attainment</label><div><?= h($row['educational_attainment'] ?: '—') ?></div></div>
@@ -238,7 +238,7 @@ if ($selected !== null) {
                 <?php else: foreach ($members as $m): ?>
                     <tr>
                         <td><?= h(trim($m['first_name'] . ' ' . ($m['middle_name'] ?? '') . ' ' . $m['last_name'])) ?></td>
-                        <td><?= h($m['age'] ?? '—') ?></td>
+                        <td><?= h(person_age($m['date_of_birth'] ?? null, $m['age'] ?? null) ?? '—') ?></td>
                         <td><?= h(sex_label($m['sex'] ?? null)) ?></td>
                         <td><?= h($m['civil_status'] ?: '—') ?></td>
                         <td><?= h($m['relationship'] ?: '—') ?></td>

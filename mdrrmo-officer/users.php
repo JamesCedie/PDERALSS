@@ -88,7 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['create_user'])) {
     $email     = trim($_POST['email'] ?? '');
     $role      = in_array($_POST['role'] ?? '', ROLES, true) ? $_POST['role'] : 'Social Worker';
     $password  = $_POST['password'] ?? '';
-    $barangayId = ($role === 'Social Worker') ? (brgy_id($_POST['address'] ?? '') ?: null) : null;
+    $barangayId = ($role === 'Social Worker') ? (brgy_id($_POST['barangay'] ?? '') ?: null) : null;
 
     $ev = $_SESSION['email_verify'] ?? null;
     if (!$ev || empty($ev['verified']) || $ev['email'] !== strtolower($email)) {
@@ -134,7 +134,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_user'])) {
         $email     = trim($_POST['email'] ?? '');
         $role      = in_array($_POST['role'] ?? '', ROLES, true) ? $_POST['role'] : 'Social Worker';
         $password  = $_POST['password'] ?? '';
-        $barangayId = ($role === 'Social Worker') ? (brgy_id($_POST['address'] ?? '') ?: null) : null;
+        $barangayId = ($role === 'Social Worker') ? (brgy_id($_POST['barangay'] ?? '') ?: null) : null;
 
         $data = [
             'first_name' => $firstname,
@@ -179,7 +179,7 @@ if (isset($_GET['delete'])) {
 require '../includes/layout.php';
 page_start('User Management');
 
-$users = db_query('SELECT u.*, b.name AS address FROM users u LEFT JOIN barangays b ON b.barangay_id = u.barangay_id ORDER BY u.user_id DESC')->fetchAll();
+$users = db_query('SELECT u.*, b.name AS barangay FROM users u LEFT JOIN barangays b ON b.barangay_id = u.barangay_id ORDER BY u.user_id DESC')->fetchAll();
 
 $roleCounts = [
     'MDRRMO Officer' => 0,
@@ -226,7 +226,7 @@ foreach ($users as $u) {
                     <th>Username</th>
                     <th>Email</th>
                     <th>Role</th>
-                    <th>Address</th>
+                    <th>Barangay</th>
                     <th class="row-actions">Actions</th>
                 </tr>
             </thead>
@@ -238,14 +238,15 @@ foreach ($users as $u) {
                         <td><?= htmlspecialchars($u['username']) ?></td>
                         <td><?= htmlspecialchars($u['email']) ?></td>
                         <td><?= status_badge($u['role']) ?></td>
-                        <td><?= htmlspecialchars($u['address'] ?? '—') ?></td>
+                        <td><?= htmlspecialchars($u['barangay'] ?? '—') ?></td>
                         <td class="row-actions">
                             <?php if ($protected): ?>
                                 <span class="badge b-gray">Protected</span>
                             <?php else: ?>
                                 <button class="btn btn-dark-sm" onclick="openModal('editModal-<?= $u['user_id'] ?>')">Edit</button>
-                                <button class="btn btn-dark-sm btn-reject"
-                                        onclick="if(confirmAction('Delete this user?')) window.location='users.php?delete=<?= urlencode($u['user_id']) ?>'">
+                                <button type="button" class="btn btn-dark-sm btn-reject"
+                                        data-confirm="Delete this user?" data-confirm-title="Delete user" data-confirm-ok="Delete" data-confirm-style="danger"
+                                        data-confirm-href="users.php?delete=<?= htmlspecialchars(urlencode($u['user_id'])) ?>">
                                     Delete
                                 </button>
                             <?php endif; ?>
@@ -294,15 +295,15 @@ foreach ($users as $u) {
                 </div>
                 <div class="field">
                     <label>Role</label>
-                    <select name="role" id="addRole" onchange="document.getElementById('addAddressField').style.display = (this.value === 'Social Worker') ? '' : 'none'">
+                    <select name="role" id="addRole" onchange="document.getElementById('addBarangayField').style.display = (this.value === 'Social Worker') ? '' : 'none'">
                         <?php foreach (ROLES as $r): ?>
                             <option><?= $r ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div class="field" id="addAddressField" style="display:none">
-                    <label>Address (Barangay)</label>
-                    <select name="address">
+                <div class="field" id="addBarangayField" style="display:none">
+                    <label>Barangay</label>
+                    <select name="barangay">
                         <?php foreach (brgy_names() as $b): ?>
                             <option><?= $b ?></option>
                         <?php endforeach; ?>
@@ -351,17 +352,17 @@ foreach ($users as $u) {
                     </div>
                     <div class="field">
                         <label>Role</label>
-                        <select name="role" id="editRole-<?= $u['user_id'] ?>" onchange="document.getElementById('editAddressField-<?= $u['user_id'] ?>').style.display = (this.value === 'Social Worker') ? '' : 'none'">
+                        <select name="role" id="editRole-<?= $u['user_id'] ?>" onchange="document.getElementById('editBarangayField-<?= $u['user_id'] ?>').style.display = (this.value === 'Social Worker') ? '' : 'none'">
                             <?php foreach (ROLES as $r): ?>
                                 <option <?= $u['role'] === $r ? 'selected' : '' ?>><?= $r ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="field" id="editAddressField-<?= $u['user_id'] ?>" style="<?= $u['role'] === 'Social Worker' ? '' : 'display:none' ?>">
-                        <label>Address (Barangay)</label>
-                        <select name="address">
+                    <div class="field" id="editBarangayField-<?= $u['user_id'] ?>" style="<?= $u['role'] === 'Social Worker' ? '' : 'display:none' ?>">
+                        <label>Barangay</label>
+                        <select name="barangay">
                             <?php foreach (brgy_names() as $b): ?>
-                                <option <?= $u['address'] === $b ? 'selected' : '' ?>><?= $b ?></option>
+                                <option <?= $u['barangay'] === $b ? 'selected' : '' ?>><?= $b ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>

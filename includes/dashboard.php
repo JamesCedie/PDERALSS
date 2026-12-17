@@ -212,7 +212,7 @@ function dash_metrics(?string $b, ?array $event): array
         $r = dash_row(
             'SELECT COUNT(*) AS n FROM family_composition fc
              JOIN household h ON h.household_id = fc.household_id
-             WHERE h.barangay_id = ? AND fc.age IS NOT NULL AND fc.age < 18', [$bid]);
+             WHERE h.barangay_id = ? AND '.sql_age('fc.date_of_birth','fc.age').' < 18', [$bid]);
         $m['children'] = (int) ($r['n'] ?? 0);
 
         // Pregnant / lactating is only counted when the household table has such a column.

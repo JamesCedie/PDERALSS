@@ -6,7 +6,7 @@ rg_ensure_tables();
 // Read-only page: a Social Worker only sees what the MD Officer sent to their assigned barangay.
 $currentUser = db_user_with_barangay($_SESSION['user']['id'] ?? null);
 $barangayId  = (int) ($currentUser['barangay_id'] ?? 0);
-$barangay    = trim((string) ($currentUser['address'] ?? ''));
+$barangay    = trim((string) ($currentUser['barangay'] ?? ''));
 
 $GLOBALS['page_updated_only'] = true;
 page_start('Relief Goods', 'Social Work Officer · View relief goods received from MD');
@@ -28,7 +28,7 @@ if ($barangayId > 0) {
     </div>
 
     <?php if ($barangayId === 0): ?>
-        <div class="alert alert-danger rg-alert">Your account has no barangay assigned. Please contact an MDRRMO Officer.</div>
+        <div class="alert alert-danger rg-alert" data-inline>Your account has no barangay assigned. Please contact an MDRRMO Officer.</div>
     <?php else: ?>
 
         <h2 class="rg-section-title">Received Goods Summary</h2>

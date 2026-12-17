@@ -5,7 +5,7 @@ vr_ensure_table();
 
 $userId      = (string) ($_SESSION['user']['id'] ?? '');
 $currentUser = db_user_with_barangay($userId);
-$barangay    = trim((string) ($currentUser['address'] ?? ''));
+$barangay    = trim((string) ($currentUser['barangay'] ?? ''));
 
 // ── Create a vehicle request ────────────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'create') {
@@ -318,7 +318,7 @@ $visible  = 5;
                 <?php endif; ?>
             </div>
             <?php if (in_array($r['status'], VR_CANCELLABLE, true)): ?>
-                <form method="post" class="vr-cancel-box" onsubmit="return confirm('Cancel <?= vr_h($r['request_code']) ?>? The time slot will be released.');">
+                <form method="post" class="vr-cancel-box" data-confirm="Cancel <?= vr_h($r['request_code']) ?>? The time slot will be released." data-confirm-title="Cancel booking" data-confirm-ok="Cancel booking" data-confirm-cancel="Keep booking" data-confirm-style="danger">
                     <input type="hidden" name="action" value="cancel">
                     <input type="hidden" name="request_id" value="<?= (int) $r['request_id'] ?>">
                     <?= vr_csrf_field() ?>

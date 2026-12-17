@@ -74,6 +74,15 @@ function page_start($title = 'LGU Disaster Management System', $subtitle = null,
             try { if (localStorage.getItem('theme') === 'light') t = 'light'; } catch (e) {}
             document.documentElement.setAttribute('data-theme', t);
         })();
+
+        // Result banners (saved / error) are shown as a pop-up by app.js. Hide them from the very first paint
+        // so they never flash on screen before the script swaps them for the pop-up. If the script does not
+        // take over within 4 seconds (e.g. it failed to load), show the banner so no message is ever lost.
+        (function () {
+            var h = document.documentElement;
+            h.classList.add('js-flash');
+            setTimeout(function () { h.classList.remove('js-flash'); }, 4000);
+        })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
