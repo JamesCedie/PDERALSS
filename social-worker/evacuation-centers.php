@@ -9,10 +9,21 @@ db_ensure_evacuee_members();
 $currentUser         = db_user_with_barangay($_SESSION['user']['id'] ?? null);
 $myBarangay = $currentUser['barangay'] ?? '';
 $myBarangayId        = (int) ($currentUser['barangay_id'] ?? 0);
-// The Social Worker's evacuation center (one center per barangay).
-$myCenterId = $myBarangayId
-    ? (int) db_query('SELECT center_id FROM evacuation_centers WHERE barangay_id = ?', [$myBarangayId])->fetchColumn()
-    : 0;
+// The Social Worker's evacuation center. Most barangays have one; when a barangay has more than one,
+// the Social Worker picks which center to manage (remembered for the session).
+$myCenters = $myBarangayId
+    ? db_query('SELECT center_id, center_name FROM evacuation_centers WHERE barangay_id = ? AND is_active ORDER BY center_id', [$myBarangayId])->fetchAll()
+    : [];
+$myCenterId = 0;
+if ($myCenters) {
+    $wantCenter = (int) ($_GET['center_id'] ?? ($_SESSION['sw_center_id'] ?? 0));
+    $myCenterId = (int) $myCenters[0]['center_id'];
+    $myCenterName = (string) $myCenters[0]['center_name'];
+    foreach ($myCenters as $mc) {
+        if ((int) $mc['center_id'] === $wantCenter) { $myCenterId = (int) $mc['center_id']; $myCenterName = (string) $mc['center_name']; }
+    }
+    $_SESSION['sw_center_id'] = $myCenterId;
+}
 
 // Which event are we managing? Default to most recent Active event
 $eventId = (int) ($_GET['event_id'] ?? 0);
@@ -196,14 +207,22 @@ if (isset($_GET['search_household'])) {
          FROM family_composition f JOIN household h ON h.household_id = f.household_id
          WHERE h.barangay_id = ? AND concat_ws(' ', f.first_name, f.middle_name, f.last_name) ILIKE ?
          ORDER BY f.last_name ASC LIMIT 10", [$myBarangayId, $like])->fetchAll();
+    // One result per person: the same member saved more than once (even under separate household records of the same
+    // head) is listed once, preferring the entry already checked in. A head saved again as their own member is skipped.
+    $byKey = [];
     foreach ($members as $r) {
-        $hid = (int) $r['household_id'];
-        $out[] = ['type' => 'member', 'id' => $hid, 'composition_id' => (int) $r['composition_id'],
-                  'name' => $join([$r['first_name'], $r['middle_name'], $r['last_name']]),
-                  'head' => $join([$r['firstname'], $r['middlename'], $r['lastname'], $r['nameextension']]),
-                  'relationship' => (string) ($r['relationship'] ?? ''),
-                  'done' => isset($doneMembers[(int) $r['composition_id']])];
+        $hid   = (int) $r['household_id'];
+        $mname = $join([$r['first_name'], $r['middle_name'], $r['last_name']]);
+        $hname = $join([$r['firstname'], $r['middlename'], $r['lastname'], $r['nameextension']]);
+        if (strcasecmp($mname, $hname) === 0) continue;
+        $row = ['type' => 'member', 'id' => $hid, 'composition_id' => (int) $r['composition_id'],
+                'name' => $mname, 'head' => $hname,
+                'relationship' => (string) ($r['relationship'] ?? ''),
+                'done' => isset($doneMembers[(int) $r['composition_id']])];
+        $key = strtolower($mname) . '|' . strtolower($hname);
+        if (!isset($byKey[$key]) || (!$byKey[$key]['done'] && $row['done'])) $byKey[$key] = $row;
     }
+    foreach ($byKey as $row) $out[] = $row;
     echo json_encode($out);
     exit;
 }
@@ -236,7 +255,7 @@ $eventIsActive = $currentEvent && ($currentEvent['status'] ?? 'Active') === 'Act
 <div class="md-page">
 <div class="sw-section-head">
     <?php if ($currentEvent): ?>
-        <div class="sw-event-label">Event:<strong><?= md_h($currentEvent['event_name']) ?> · <?= md_h(md_short_barangay((string) $myBarangay)) ?></strong></div>
+        <div class="sw-event-label">Event:<strong><?= md_h($currentEvent['event_name']) ?> · <?= md_h(md_short_barangay((string) $myBarangay)) ?><?= count($myCenters) > 1 ? ' · ' . md_h($myCenterName) : '' ?></strong></div>
     <?php endif; ?>
     <?php if ($eventIsActive): ?>
         <?php if ($centerStatus === 'Full'): ?>
@@ -253,6 +272,16 @@ $eventIsActive = $currentEvent && ($currentEvent['status'] ?? 'Active') === 'Act
 <?php if (!$currentEvent): ?>
     <div class="card empty">No active disaster event found.</div>
 <?php else: ?>
+    <?php if (count($myCenters) > 1): ?>
+        <div class="sw-casualty-title">Evacuation Center</div>
+        <div class="sw-status-form">
+            <select class="sw-status-select" aria-label="Choose evacuation center" onchange="location.href='evacuation-centers.php?event_id=<?= (int) $eventId ?>&amp;center_id=' + this.value">
+                <?php foreach ($myCenters as $mc): ?>
+                    <option value="<?= (int) $mc['center_id'] ?>" <?= (int) $mc['center_id'] === $myCenterId ? 'selected' : '' ?>><?= md_h($mc['center_name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+    <?php endif; ?>
     <div class="sw-casualty-title">Occupancy Status</div>
     <?php if ($eventIsActive): ?>
         <form method="post" class="sw-status-form">
@@ -300,7 +329,7 @@ $eventIsActive = $currentEvent && ($currentEvent['status'] ?? 'Active') === 'Act
                                 ? preg_replace('/\s+/', ' ', trim((string) $e['head_name']))
                                 : ($e['household_id'] ? 'Family head' : '—');
                         ?>
-                        <tr data-search="<?= md_h(strtolower($e['name'] . ' ' . $headCell)) ?>">
+                        <tr data-search="<?= md_h(strtolower($e['name'])) ?>">
                             <td><?= htmlspecialchars($e['name']) ?></td>
                             <td><?= htmlspecialchars($headCell) ?></td>
                             <td><?= htmlspecialchars(date('M d, Y H:i', strtotime($e['created_at']))) ?></td>
@@ -398,19 +427,27 @@ function showManualForm() {
     document.getElementById('evacueeNameInput').value = document.getElementById('residentSearch').value;
     document.getElementById('evacueeNameInput').focus();
 }
-let searchTimeout;
+let searchTimeout, searchSeq = 0, searchCtrl = null;
 function searchResident(q) {
     clearTimeout(searchTimeout);
+    // Every keystroke invalidates the searches still in flight, so a slow earlier answer can never be added to the list.
+    searchSeq++;
+    if (searchCtrl) searchCtrl.abort();
     const results = document.getElementById('searchResults');
     const noResults = document.getElementById('noResultsRow');
     results.innerHTML = '';
     noResults.style.display = 'none';
     if (q.trim().length < 2) return;
 
+    const mySeq = searchSeq;
     searchTimeout = setTimeout(() => {
-        fetch('evacuation-centers.php?search_household=1&event_id=<?= (int) $eventId ?>&q=' + encodeURIComponent(q.trim()))
+        searchCtrl = new AbortController();
+        fetch('evacuation-centers.php?search_household=1&event_id=<?= (int) $eventId ?>&q=' + encodeURIComponent(q.trim()), { signal: searchCtrl.signal })
             .then(r => r.json())
             .then(data => {
+                if (mySeq !== searchSeq) return;
+                results.innerHTML = '';
+                noResults.style.display = 'none';
                 if (!data.length) { noResults.style.display = 'block'; return; }
                 data.forEach(d => {
                     const btn = document.createElement('button');
@@ -438,7 +475,7 @@ function searchResident(q) {
                     results.appendChild(btn);
                 });
             })
-            .catch(() => { noResults.style.display = 'block'; });
+            .catch(e => { if (e.name === 'AbortError' || mySeq !== searchSeq) return; noResults.style.display = 'block'; });
     }, 300);
 }
 function selectResident(d) {

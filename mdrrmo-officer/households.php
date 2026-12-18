@@ -140,7 +140,7 @@ if ($selected !== null) {
                     </div>
                     <div class="hh-folder-count"><strong><?= count($list) ?></strong> <span><?= count($list) === 1 ? 'household' : 'households' ?></span></div>
                 </div>
-                <a class="btn btn-dark-sm" href="households.php?barangay=<?= urlencode($name) ?>">Open records</a>
+                <a class="btn btn-dark-sm" href="households.php?barangay=<?= urlencode($name) ?>">View records</a>
             </div>
         <?php endforeach; ?>
     </div>

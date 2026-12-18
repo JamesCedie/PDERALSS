@@ -284,7 +284,7 @@ function dromic_report_page(string $mode, ?int $fixedBarangayId = null): void
     // barangay's form; the MDRRMO Officer REVIEWS one barangay's form at a time (no "All barangays").
     $noBrgy     = $brgyId <= 0;
     $brgyName   = $brgyId ? md_short_barangay(brgy_name($brgyId)) : '';
-    $centerName = $brgyId ? (string) db_query('SELECT center_name FROM evacuation_centers WHERE barangay_id = ?', [$brgyId])->fetchColumn() : '';
+    $centerName = $brgyId ? (string) db_query("SELECT string_agg(center_name, ', ' ORDER BY center_id) FROM evacuation_centers WHERE barangay_id = ?", [$brgyId])->fetchColumn() : '';
 
     // Same for Social Worker and MDRRMO Officer: Iloilo / Oton / Region 6, one combined casualty form, Form 4.2 only.
     $sw   = true;

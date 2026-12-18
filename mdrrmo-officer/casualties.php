@@ -93,7 +93,7 @@ if ($selected !== null) {
                     <div class="cm-folder-updated">Updated <?= md_h(md_date($lastUpdate[$n] ?? ($event['date'] ?? null), 'j M Y')) ?></div>
                     <div class="cm-folder-count"><strong><?= number_format($t) ?></strong> <span>casualties</span></div>
                 </div>
-                <a class="btn btn-dark-sm" href="casualties.php?event_id=<?= $eventId ?>&amp;barangay=<?= urlencode($n) ?>">Open records</a>
+                <a class="btn btn-dark-sm" href="casualties.php?event_id=<?= $eventId ?>&amp;barangay=<?= urlencode($n) ?>">View records</a>
             </div>
         <?php endforeach; ?>
     </div>

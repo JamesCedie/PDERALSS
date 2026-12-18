@@ -88,6 +88,7 @@ foreach ($daRows as $r) {
     }
     $assessments[] = [
         'id'               => (int) $r['assessment_id'],
+        'household_id'     => (int) $r['household_id'],
         'barangay'         => $r['barangay'],
         'family_head_name' => $head,
         'damage_level'     => da_md_level((string) $r['damage_status']),
@@ -176,7 +177,7 @@ if ($selected !== null) {
                     <div class="hh-folder-meta"><?= md_h($meta) ?></div>
                     <div class="hh-folder-count"><strong><?= $count ?></strong> <span><?= $count === 1 ? 'household' : 'households' ?></span></div>
                 </div>
-                <a class="btn btn-dark-sm" href="damage-assessment.php?<?= $evQuery ? $evQuery . '&amp;' : '' ?>barangay=<?= urlencode($n) ?>">Open records</a>
+                <a class="btn btn-dark-sm" href="damage-assessment.php?<?= $evQuery ? $evQuery . '&amp;' : '' ?>barangay=<?= urlencode($n) ?>">View records</a>
             </div>
         <?php endforeach; ?>
     </div>
@@ -227,7 +228,7 @@ if ($selected !== null) {
                 <tr><td colspan="4" class="empty">No damage assessments recorded for <?= md_h($selected) ?> yet.</td></tr>
             <?php endif; ?>
             <?php foreach ($records as $r): ?>
-                <tr data-search="<?= md_h(strtolower($r['family_head_name'] . ' ' . $r['damage_level'])) ?>">
+                <tr data-search="<?= md_h(strtolower($r['family_head_name'] . ' ' . $r['damage_level'])) ?>" data-unique="h<?= (int) $r['household_id'] ?>">
                     <td><strong><?= md_h($r['family_head_name']) ?></strong></td>
                     <td><?= status_badge($r['damage_level']) ?></td>
                     <td><?= md_h(md_date($r['assessed_date'])) ?></td>
@@ -389,20 +390,27 @@ if ($selected !== null) {
         var hhId = document.getElementById('daHouseholdId'), hhInput = document.getElementById('daHhInput');
         var hhResults = document.getElementById('daHhResults'), hhNone = document.getElementById('daHhNone');
         var hhPicked = document.getElementById('daHhPicked'), hhName = document.getElementById('daHhName'), hhSearch = document.getElementById('daHhSearch');
-        var hhTimer = null;
+        var hhTimer = null, hhSeq = 0, hhCtrl = null;
         function resetHousehold() {
+            hhSeq++; if (hhCtrl) hhCtrl.abort();
             hhId.value = ''; hhInput.value = ''; hhResults.innerHTML = ''; hhNone.style.display = 'none';
             hhPicked.hidden = true; hhSearch.hidden = false;
         }
         hhInput.addEventListener('input', function () {
             clearTimeout(hhTimer);
+            // Every keystroke invalidates the searches still in flight, so a slow earlier answer can never be added to the list.
+            hhSeq++; if (hhCtrl) hhCtrl.abort();
             var q = hhInput.value.trim();
             hhResults.innerHTML = ''; hhNone.style.display = 'none';
             if (q.length < 2) return;
+            var mySeq = hhSeq;
             hhTimer = setTimeout(function () {
-                fetch('damage-assessment.php?search_household=1&barangay=' + encodeURIComponent(<?= json_encode($selected) ?>) + '&q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+                hhCtrl = new AbortController();
+                fetch('damage-assessment.php?search_household=1&barangay=' + encodeURIComponent(<?= json_encode($selected) ?>) + '&q=' + encodeURIComponent(q), { credentials: 'same-origin', signal: hhCtrl.signal })
                     .then(function (r) { return r.json(); })
                     .then(function (data) {
+                        if (mySeq !== hhSeq) return;
+                        hhResults.innerHTML = ''; hhNone.style.display = 'none';
                         if (!data.length) { hhNone.style.display = 'block'; return; }
                         data.forEach(function (d) {
                             var b = document.createElement('button');
@@ -415,7 +423,7 @@ if ($selected !== null) {
                             hhResults.appendChild(b);
                         });
                     })
-                    .catch(function () { hhNone.style.display = 'block'; });
+                    .catch(function (e) { if (e.name === 'AbortError' || mySeq !== hhSeq) return; hhNone.style.display = 'block'; });
             }, 300);
         });
         document.getElementById('daHhChange').addEventListener('click', function () { resetHousehold(); hhInput.focus(); });

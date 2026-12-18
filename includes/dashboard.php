@@ -442,16 +442,6 @@ function dash_records(string $b, ?int $eid): array
              ORDER BY x.created_at DESC LIMIT 6", [$eid, $bid]),
             static fn($r) => [(string) ($r['head'] !== null && $r['head'] !== '' ? $r['head'] : $r['name']), 'Evacuees registered', '']);
     }
-    $push(dash_rows(
-        "SELECT x.reference_code, x.damage_status, x.reporter, x.created_at AS ts, {$head} AS head, {$zone} AS zone
-         FROM damage_assessments x LEFT JOIN household h ON h.household_id::text = x.household_id::text
-         WHERE h.barangay_id = ? ORDER BY x.created_at DESC LIMIT 6", [$bid]),
-        static function ($r) {
-            $type = ['Fully Damaged' => 'Totally damaged', 'Totally Damaged' => 'Totally damaged', 'Partially Damaged' => 'Partially damaged', 'Minor Damage' => 'Minor damage'][$r['damage_status']] ?? (string) $r['damage_status'];
-            $name = $r['head'] !== null && $r['head'] !== '' ? $r['head'] : $r['reporter'];
-            return [(string) $name, $type, (string) $r['reference_code']];
-        });
-
     usort($out, static fn($a, $c) => $c['ts'] <=> $a['ts']);
     return array_slice($out, 0, 5);
 }
@@ -1152,19 +1142,8 @@ function dash_render_sw(array $ctx): void
     // Today's vehicle trips for this barangay (the availability calendar now lives on the Vehicle Requests page)
     vr_render_today_schedule($b);
 
-    // Row 2: damage assessments + evacuees over time
-    echo '<div class="dash-row r-2">';
-    $d = $m['dmg'];
-    echo '<div class="card dash-card"><h2>Damage Assessments</h2>';
-    echo '<div class="dash-bigstat">' . dash_n($d['total']) . '</div><div class="dash-card-sub" style="margin:0">Total assessments submitted</div>';
-    echo '<div class="dash-tiles"><div class="dash-tile"><small>Totally Damaged</small><strong>' . dash_n($d['totally']) . '</strong></div>'
-       . '<div class="dash-tile"><small>Partially Damaged</small><strong>' . dash_n($d['partially']) . '</strong></div></div>';
-    if ($m['households'] > 0 && $d['households'] > 0) {
-        $pct = round($d['households'] / $m['households'] * 100, 1);
-        echo '<div class="dash-note">' . md_h($pct . '% of ' . dash_n($m['households']) . ' registered households assessed') . '</div>';
-    }
-    echo '</div>';
-
+    // Row 2: evacuees over time
+    echo '<div class="dash-row">';
     echo '<div class="card dash-card"><h2>Evacuees Over Time</h2>';
     if (!$event) { echo '<div class="dash-empty">' . $noEv . '</div>'; }
     else {

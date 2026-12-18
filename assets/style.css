@@ -3902,3 +3902,7 @@ html.js-flash [data-flash]:not([data-inline]) { display: none !important; }
     margin: 0 0 8px;
 }
 .cas-section-label small { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 6px; }
+
+/* Add Evacuation Center (MD Officer) */
+.md-map-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+.md-pick-map { height:220px; border:1px solid var(--border-soft); border-radius:10px; overflow:hidden; margin:4px 0 14px; }

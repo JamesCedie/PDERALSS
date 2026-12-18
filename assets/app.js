@@ -209,8 +209,15 @@ function mdBindSearch(inputId, tableId, noMatchId) {
     box.addEventListener('input', function () {
         const q = box.value.trim().toLowerCase();
         let shown = 0;
+        const seen = new Set();
         rows.forEach(function (r) {
-            const match = r.dataset.search.indexOf(q) !== -1;
+            let match = r.dataset.search.indexOf(q) !== -1;
+            // Rows that carry data-unique (e.g. a family head with several assessments) appear only once
+            // in a search result: the first (latest) one. With the search box empty every row is listed.
+            if (match && q !== '' && r.dataset.unique) {
+                if (seen.has(r.dataset.unique)) match = false;
+                else seen.add(r.dataset.unique);
+            }
             r.hidden = !match;
             if (match) shown++;
         });

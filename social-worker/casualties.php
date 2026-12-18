@@ -53,15 +53,23 @@ if (isset($_GET['search_resident'])) {
          FROM family_composition f JOIN household h ON h.household_id = f.household_id
          WHERE h.barangay_id = ? AND concat_ws(' ', f.first_name, f.middle_name, f.last_name) ILIKE ?
          ORDER BY f.last_name ASC LIMIT 10", [$myBarangayId, $like])->fetchAll();
+    // One result per person: the same member saved more than once (even under separate household records of the same
+    // head) is listed once, preferring the entry already recorded. A head saved again as their own member is skipped.
+    $byKey = [];
     foreach ($members as $r) {
-        $nm = $joinName([$r['first_name'], $r['middle_name'], $r['last_name']]);
-        $out[] = ['type' => 'member', 'id' => (int) $r['household_id'], 'composition_id' => (int) $r['composition_id'], 'name' => $nm,
-                  'head' => $joinName([$r['firstname'], $r['middlename'], $r['lastname'], $r['nameextension']]),
-                  'relationship' => (string) ($r['relationship'] ?? ''),
-                  'first' => (string) $r['first_name'], 'mi' => mb_strtoupper(mb_substr((string) $r['middle_name'], 0, 1)), 'last' => (string) $r['last_name'],
-                  'age' => $r['age'] !== null ? (int) $r['age'] : null, 'sex' => $sexOf($r['sex']), 'purok_street' => trim((string) $r['purok_street']),
-                  'done' => isset($recorded['c'][(int) $r['composition_id']])];
+        $nm    = $joinName([$r['first_name'], $r['middle_name'], $r['last_name']]);
+        $hname = $joinName([$r['firstname'], $r['middlename'], $r['lastname'], $r['nameextension']]);
+        if (strcasecmp($nm, $hname) === 0) continue;
+        $row = ['type' => 'member', 'id' => (int) $r['household_id'], 'composition_id' => (int) $r['composition_id'], 'name' => $nm,
+                'head' => $hname,
+                'relationship' => (string) ($r['relationship'] ?? ''),
+                'first' => (string) $r['first_name'], 'mi' => mb_strtoupper(mb_substr((string) $r['middle_name'], 0, 1)), 'last' => (string) $r['last_name'],
+                'age' => $r['age'] !== null ? (int) $r['age'] : null, 'sex' => $sexOf($r['sex']), 'purok_street' => trim((string) $r['purok_street']),
+                'done' => isset($recorded['c'][(int) $r['composition_id']])];
+        $key = strtolower($nm) . '|' . strtolower($hname);
+        if (!isset($byKey[$key]) || (!$byKey[$key]['done'] && $row['done'])) $byKey[$key] = $row;
     }
+    foreach ($byKey as $row) $out[] = $row;
     echo json_encode($out);
     exit;
 }
@@ -365,16 +373,23 @@ function backToCasualtySearch() {
     document.getElementById('casSearchPhase').style.display = 'block';
     document.getElementById('casModalTitle').textContent = 'Search Resident Name';
 }
-var casSearchTimeout;
+var casSearchTimeout, casSearchSeq = 0, casSearchCtrl = null;
 function searchCasualtyResident(q) {
     clearTimeout(casSearchTimeout);
+    // Every keystroke invalidates the searches still in flight, so a slow earlier answer can never be added to the list.
+    casSearchSeq++;
+    if (casSearchCtrl) casSearchCtrl.abort();
     var results = document.getElementById('casSearchResults'), noResults = document.getElementById('casNoResults');
     results.innerHTML = ''; noResults.style.display = 'none';
     if (q.trim().length < 2) return;
+    var mySeq = casSearchSeq;
     casSearchTimeout = setTimeout(function () {
-        fetch('casualties.php?search_resident=1&event_id=<?= (int) $eventId ?>&q=' + encodeURIComponent(q.trim()))
+        casSearchCtrl = new AbortController();
+        fetch('casualties.php?search_resident=1&event_id=<?= (int) $eventId ?>&q=' + encodeURIComponent(q.trim()), { signal: casSearchCtrl.signal })
             .then(function (r) { return r.json(); })
             .then(function (data) {
+                if (mySeq !== casSearchSeq) return;
+                results.innerHTML = ''; noResults.style.display = 'none';
                 if (!data.length) { noResults.style.display = 'block'; return; }
                 data.forEach(function (d) {
                     var btn = document.createElement('button');
@@ -395,7 +410,7 @@ function searchCasualtyResident(q) {
                     results.appendChild(btn);
                 });
             })
-            .catch(function () { noResults.style.display = 'block'; });
+            .catch(function (e) { if (e.name === 'AbortError' || mySeq !== casSearchSeq) return; noResults.style.display = 'block'; });
     }, 300);
 }
 </script>
