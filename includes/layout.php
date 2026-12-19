@@ -199,6 +199,8 @@ function status_badge($status)
         'Available'     => 'b-green',
         'Active'        => 'b-green',
         'Verified'      => 'b-green',
+        'Awaiting'      => 'b-yellow',
+        'Discrepancy'   => 'b-red',
         'Approved'      => 'b-purple',
         'Success'       => 'b-green',
         'Occupied'      => 'b-purple',
