@@ -20,23 +20,55 @@ const VR_CANCELLABLE = ['Pending', 'Approved', 'Scheduled'];
 const VR_MAX_PASSENGERS = 500;
 const VR_PER_PAGE   = 10;
 
-// Hourly slots across the whole day (start times). 00:00 = 00:00-01:00 ... 23:00 = 23:00-24:00.
-const VR_TIME_SLOTS    = [
-    '00:00', '01:00', '02:00', '03:00', '04:00', '05:00', '06:00', '07:00',
-    '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00',
-    '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00', '23:00',
-];
-const VR_SLOT_CAPACITY = 3;    // requests (pending/approved/scheduled) one slot can hold before it shows Unavailable
+// Trip windows (start times). Each booking holds the vehicle service for VR_SLOT_HOURS,
+// and only ONE request (pending / approved / scheduled) can hold a window municipality-wide.
+const VR_TIME_SLOTS  = ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00'];
+const VR_SLOT_HOURS  = 2;
 const VR_BOOKING_DAYS  = 90;   // how far ahead a request can be made
 const VR_ACTIVE_STATUSES = ['Pending', 'Approved', 'Scheduled'];
+const VR_TAKEN_STATUSES  = ['Approved', 'Scheduled', 'Completed'];   // a window that is already confirmed
+const VR_VEHICLE_STATUSES = ['Available', 'Under Maintenance', 'Unavailable'];
 
 function vr_h($v): string
 {
     return htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
 }
 
-/** The table now comes from the schema file; kept as a no-op for existing callers. */
-function vr_ensure_table(): void {}
+/** Creates the fleet table (MD-00 to MD-09, all Available) the first time it is needed. */
+function vr_ensure_table(): void
+{
+    static $done = false;
+    if ($done) return;
+    if (!db_query("SELECT to_regclass('public.vehicles') IS NOT NULL")->fetchColumn()) {
+        db()->exec("CREATE TABLE IF NOT EXISTS public.vehicles (
+            vehicle_number smallint PRIMARY KEY CHECK (vehicle_number BETWEEN 0 AND 9),
+            status         text NOT NULL DEFAULT 'Available' CHECK (status IN ('Available','Under Maintenance','Unavailable')),
+            remarks        text,
+            updated_by     text,
+            updated_at     timestamptz NOT NULL DEFAULT now()
+        )");
+        // Supabase: keep the table closed to the public REST API (the app connects directly as owner).
+        db()->exec('ALTER TABLE public.vehicles ENABLE ROW LEVEL SECURITY');
+        db()->exec('INSERT INTO public.vehicles (vehicle_number) SELECT generate_series(0, 9) ON CONFLICT DO NOTHING');
+    }
+    $done = true;
+}
+
+/** The fleet, keyed by vehicle number. */
+function vr_vehicles(): array
+{
+    vr_ensure_table();
+    $out = [];
+    foreach (db_query('SELECT vehicle_number, status, remarks, updated_at FROM public.vehicles ORDER BY vehicle_number')->fetchAll() as $v) {
+        $out[(int) $v['vehicle_number']] = $v;
+    }
+    return $out;
+}
+
+function vr_available_vehicle_count(): int
+{
+    return count(array_filter(vr_vehicles(), fn($v) => $v['status'] === 'Available'));
+}
 
 /** Today's date in the Philippines (the server may run in UTC). */
 function vr_today(): DateTimeImmutable
@@ -91,10 +123,46 @@ function vr_hospitals(): array
     return db_query('SELECT hospital_id, name FROM public.hospitals WHERE is_active ORDER BY hospital_id')->fetchAll();
 }
 
+function vr_minutes(string $time): int
+{
+    return (int) substr($time, 0, 2) * 60 + (int) substr($time, 3, 2);
+}
+
+/** True when two trips on the same day, starting at these times, would overlap. */
+function vr_times_overlap(string $a, string $b): bool
+{
+    return abs(vr_minutes($a) - vr_minutes($b)) < VR_SLOT_HOURS * 60;
+}
+
+/** True once the whole trip window is over (Philippine time). No time set = end of that day. */
+function vr_slot_ended(string $date, ?string $time): bool
+{
+    $tz  = new DateTimeZone('Asia/Manila');
+    $end = $time
+        ? (new DateTimeImmutable("{$date} " . substr($time, 0, 5), $tz))->modify('+' . VR_SLOT_HOURS . ' hours')
+        : (new DateTimeImmutable($date, $tz))->modify('+1 day');
+    return $end <= new DateTimeImmutable('now', $tz);
+}
+
+/** First request on $date whose trip overlaps $time and has one of $statuses, or null. */
+function vr_find_overlap(string $date, ?string $time, array $statuses, int $excludeId = 0, ?int $vehicle = null): ?array
+{
+    if (!$time) return null;
+    $in   = implode(',', array_fill(0, count($statuses), '?'));
+    $sql  = "SELECT request_id, request_code, status, to_char(requested_time, 'HH24:MI') AS t FROM vehicle_requests
+             WHERE requested_date = ? AND requested_time IS NOT NULL AND request_id <> ? AND status IN ({$in})";
+    $args = array_merge([$date, $excludeId], $statuses);
+    if ($vehicle !== null) { $sql .= ' AND vehicle_number = ?'; $args[] = $vehicle; }
+    foreach (db_query($sql . ' ORDER BY requested_time, request_id', $args)->fetchAll() as $r) {
+        if (vr_times_overlap(substr($time, 0, 5), $r['t'])) return $r;
+    }
+    return null;
+}
+
 /**
- * Calendar data for the create form: for each bookable date, how many places are
- * left in each slot (0 = Unavailable). A slot is closed when it is in the past,
- * blocked in vehicle_blackouts, or already holds VR_SLOT_CAPACITY requests.
+ * Calendar data for both Social Worker calendars. For each date and window:
+ *   dates[d][slot] = 1 (can be requested) or 0
+ *   state[d][slot] = open | pending | booked | closed (past, blocked, or no vehicle available)
  */
 function vr_availability(): array
 {
@@ -102,40 +170,50 @@ function vr_availability(): array
     $now   = new DateTimeImmutable('now', $tz);
     $start = vr_today();
     $end   = $start->modify('+' . VR_BOOKING_DAYS . ' days');
-    $in    = "'" . implode("','", VR_ACTIVE_STATUSES) . "'";
+    $range = [$start->format('Y-m-d'), $end->format('Y-m-d')];
+    $noVehicle = vr_available_vehicle_count() === 0;
 
     $used = [];
     $rows = db_query(
-        "SELECT requested_date::text AS d, to_char(requested_time, 'HH24:MI') AS t, COUNT(*) AS c
+        "SELECT requested_date::text AS d, to_char(requested_time, 'HH24:MI') AS t, status
          FROM vehicle_requests
-         WHERE requested_date BETWEEN ? AND ? AND requested_time IS NOT NULL AND status IN ({$in})
-         GROUP BY 1, 2",
-        [$start->format('Y-m-d'), $end->format('Y-m-d')]
+         WHERE requested_date BETWEEN ? AND ? AND requested_time IS NOT NULL
+           AND status IN ('Pending','Approved','Scheduled','Completed')",
+        $range
     )->fetchAll();
-    foreach ($rows as $r) $used[$r['d']][$r['t']] = (int) $r['c'];
+    foreach ($rows as $r) $used[$r['d']][] = $r;
 
     $blocked = [];
     $rows = db_query(
         "SELECT blackout_date::text AS d, to_char(start_time, 'HH24:MI') AS t
          FROM vehicle_blackouts WHERE blackout_date BETWEEN ? AND ?",
-        [$start->format('Y-m-d'), $end->format('Y-m-d')]
+        $range
     )->fetchAll();
-    foreach ($rows as $r) $blocked[$r['d']][$r['t'] ?? '*'] = true;
+    foreach ($rows as $r) $blocked[$r['d']][] = $r['t'];
 
-    $dates = [];
+    $dates = $state = [];
     for ($d = $start; $d <= $end; $d = $d->modify('+1 day')) {
         $key = $d->format('Y-m-d');
         foreach (VR_TIME_SLOTS as $slot) {
-            $slotStart = DateTimeImmutable::createFromFormat('!Y-m-d H:i', "{$key} {$slot}", $tz);
-            $free = VR_SLOT_CAPACITY - ($used[$key][$slot] ?? 0);
-            if ($slotStart <= $now || isset($blocked[$key]['*']) || isset($blocked[$key][$slot])) $free = 0;
-            $dates[$key][$slot] = max(0, $free);
+            $s = 'open';
+            foreach ($used[$key] ?? [] as $u) {
+                if (!vr_times_overlap($slot, $u['t'])) continue;
+                if ($u['status'] === 'Pending') { if ($s === 'open') $s = 'pending'; }
+                else $s = 'booked';
+            }
+            if ($s === 'open') {
+                $isBlocked = false;
+                foreach ($blocked[$key] ?? [] as $t) if ($t === null || vr_times_overlap($slot, $t)) $isBlocked = true;
+                if ($noVehicle || $isBlocked || new DateTimeImmutable("{$key} {$slot}", $tz) <= $now) $s = 'closed';
+            }
+            $state[$key][$slot] = $s;
+            $dates[$key][$slot] = $s === 'open' ? 1 : 0;
         }
     }
-    return ['today' => $start->format('Y-m-d'), 'slots' => VR_TIME_SLOTS, 'dates' => $dates];
+    return ['today' => $start->format('Y-m-d'), 'slots' => VR_TIME_SLOTS, 'hours' => VR_SLOT_HOURS, 'dates' => $dates, 'state' => $state];
 }
 
-/** Server-side re-check of one slot (call inside the transaction, after the advisory lock). */
+/** Server-side re-check of one window (call inside the transaction, after the advisory lock). */
 function vr_slot_available(string $date, string $slot): bool
 {
     if (!in_array($slot, VR_TIME_SLOTS, true)) return false;
@@ -143,19 +221,91 @@ function vr_slot_available(string $date, string $slot): bool
     $start = DateTimeImmutable::createFromFormat('!Y-m-d H:i', "{$date} {$slot}", $tz);
     if (!$start || $start <= new DateTimeImmutable('now', $tz)) return false;
     if ($date > vr_today()->modify('+' . VR_BOOKING_DAYS . ' days')->format('Y-m-d')) return false;
+    if (vr_available_vehicle_count() === 0) return false;
 
-    $blocked = db_query(
-        'SELECT 1 FROM vehicle_blackouts WHERE blackout_date = ? AND (start_time IS NULL OR start_time = CAST(? AS time)) LIMIT 1',
-        [$date, $slot]
-    )->fetchColumn();
-    if ($blocked) return false;
+    $rows = db_query(
+        "SELECT to_char(start_time, 'HH24:MI') AS t FROM vehicle_blackouts WHERE blackout_date = ?",
+        [$date]
+    )->fetchAll();
+    foreach ($rows as $r) if ($r['t'] === null || vr_times_overlap($slot, $r['t'])) return false;
 
-    $in   = "'" . implode("','", VR_ACTIVE_STATUSES) . "'";
-    $used = (int) db_query(
-        "SELECT COUNT(*) FROM vehicle_requests WHERE requested_date = ? AND requested_time = CAST(? AS time) AND status IN ({$in})",
-        [$date, $slot]
-    )->fetchColumn();
-    return $used < VR_SLOT_CAPACITY;
+    return vr_find_overlap($date, $slot, ['Pending', 'Approved', 'Scheduled', 'Completed']) === null;
+}
+
+/** Household heads and members of one barangay who can be a passenger (recorded fatalities are left out). */
+function vr_people(int $barangayId): array
+{
+    if ($barangayId <= 0) return [];
+    $rows = db_query(
+        "SELECT * FROM (
+            SELECT 'h:' || h.household_id AS key, h.household_id, 0 AS ord, 'Head' AS relationship,
+                   concat_ws(' ', h.firstname, NULLIF(h.middlename, ''), h.lastname, NULLIF(h.nameextension, '')) AS name,
+                   concat_ws(', ', h.lastname, h.firstname) AS household
+            FROM household h
+            WHERE h.barangay_id = ?
+              AND NOT EXISTS (SELECT 1 FROM casualties c WHERE c.type = 'Fatality' AND c.household_id = h.household_id AND c.composition_id IS NULL)
+            UNION ALL
+            SELECT 'm:' || f.composition_id, h.household_id, 1, COALESCE(NULLIF(f.relationship, ''), 'Member'),
+                   concat_ws(' ', f.first_name, NULLIF(f.middle_name, ''), f.last_name),
+                   concat_ws(', ', h.lastname, h.firstname)
+            FROM family_composition f
+            JOIN household h ON h.household_id = f.household_id
+            WHERE h.barangay_id = ?
+              AND NOT EXISTS (SELECT 1 FROM casualties c WHERE c.type = 'Fatality' AND c.composition_id = f.composition_id)
+         ) p ORDER BY household, household_id, ord, name",
+        [$barangayId, $barangayId]
+    )->fetchAll();
+    $out = [];
+    foreach ($rows as $r) $out[$r['key']] = $r;
+    return $out;
+}
+
+/**
+ * Passengers of one barangay who already have an ongoing request (Pending / Approved / Scheduled),
+ * as normalized name => ['code' => ..., 'status' => ...]. They are free again once it is
+ * Completed, Rejected or Cancelled.
+ */
+function vr_busy_passengers(int $barangayId): array
+{
+    $out = [];
+    $in  = implode(',', array_fill(0, count(VR_ACTIVE_STATUSES), '?'));
+    foreach (db_query(
+        "SELECT passenger_name, request_code, status FROM vehicle_requests
+         WHERE barangay_id = ? AND passenger_name IS NOT NULL AND status IN ({$in})",
+        array_merge([$barangayId], VR_ACTIVE_STATUSES)
+    )->fetchAll() as $r) {
+        $out[person_norm($r['passenger_name'])] = ['code' => $r['request_code'], 'status' => $r['status']];
+    }
+    return $out;
+}
+
+/** Requests whose schedule has arrived and still need an MDRRMO decision. */
+function vr_due_requests(): array
+{
+    $rows = vr_rows(
+        "SELECT v.*, v.requested_date::text AS requested_date, b.name AS barangay, h.name AS hospital_name,
+                TRIM(CONCAT(u.first_name, ' ', u.last_name)) AS requester_name
+         FROM vehicle_requests v
+         JOIN barangays b ON b.barangay_id = v.barangay_id
+         LEFT JOIN hospitals h ON h.hospital_id = v.hospital_id
+         LEFT JOIN users u ON u.user_id::text = v.requested_by
+         WHERE v.requested_date <= ? AND v.status IN ('Pending','Approved','Scheduled')
+         ORDER BY v.requested_date, v.requested_time NULLS LAST, v.request_id",
+        [vr_today()->format('Y-m-d')]
+    );
+    // A scheduled trip only needs attention (mark completed) once its window is over.
+    return array_values(array_filter($rows, fn($r) => $r['status'] !== 'Scheduled' || vr_slot_ended($r['requested_date'], $r['requested_time'])));
+}
+
+/** What the officer has to do with a due request. */
+function vr_due_text(array $r): string
+{
+    $ended = vr_slot_ended($r['requested_date'], $r['requested_time']);
+    return match ($r['status']) {
+        'Pending'  => $ended ? 'Time has passed: reject it' : 'Due today: approve or reject',
+        'Approved' => $ended ? 'Time has passed: reject it' : 'Due today: schedule or reject',
+        default    => 'Trip time is over: mark completed or reject',
+    };
 }
 
 function vr_badge(string $label, ?string $class = null): string
@@ -342,7 +492,12 @@ function vr_render_availability_calendar(string $barangay): void
                  ORDER BY requested_date, requested_time",
                 [$bid, $avail['today']]
             )->fetchAll() as $r) {
-                $mine[$r['d']][] = ['time' => (string) $r['t'], 'passenger' => (string) ($r['passenger'] ?? ''), 'status' => (string) $r['status'], 'code' => (string) $r['code']];
+                // Show the booking on every window it overlaps (older bookings may use other start times).
+                foreach (VR_TIME_SLOTS as $slot) {
+                    if (vr_times_overlap($slot, $r['t'])) {
+                        $mine[$r['d']][$slot] = ['passenger' => (string) ($r['passenger'] ?? ''), 'status' => (string) $r['status'], 'code' => (string) $r['code']];
+                    }
+                }
             }
         }
     } catch (Throwable $e) {
@@ -352,11 +507,12 @@ function vr_render_availability_calendar(string $barangay): void
     $avail['mine'] = (object) $mine;
 
     echo '<div class="vr-section-title">Vehicle Availability</div>';
+    if (vr_available_vehicle_count() === 0) echo '<div class="vr-notice is-danger">No vehicle is available right now, so no time slot can be requested.</div>';
     echo '<div class="card dash-card vs-card" id="vaRoot">'
        . '<div class="vs-cal">'
        .   '<div class="vs-head"><strong id="vaTitle"></strong><div class="vs-tools">'
        .     '<span class="vs-key"><i class="vs-dot s-approved"></i>Available</span>'
-       .     '<span class="vs-key"><i class="vs-dot s-full"></i>Fully booked</span>'
+       .     '<span class="vs-key"><i class="vs-dot s-full"></i>Not available</span>'
        .     '<span class="vs-key"><i class="vs-dot s-scheduled"></i>Your barangay</span>'
        .     '<button type="button" class="vr-nav" id="vaPrev" aria-label="Previous month">‹</button>'
        .     '<button type="button" class="vr-nav" id="vaToday" aria-label="Go to today">Today</button>'
@@ -371,3 +527,46 @@ function vr_render_availability_calendar(string $barangay): void
     echo '<script src="../assets/vehicle-availability.js"></script>';
 }
 
+/** Social Worker dashboard: pending requests first, then upcoming approved / scheduled trips. */
+function vr_render_sw_requests(string $barangay): void
+{
+    $rows = vr_rows(
+        "SELECT request_code AS code, requested_date::text AS d, to_char(requested_time, 'HH24:MI') AS t, purpose,
+                passenger_name AS passenger, status
+         FROM vehicle_requests
+         WHERE barangay_id = ? AND (status = 'Pending' OR (status IN ('Approved','Scheduled') AND requested_date >= ?))
+         ORDER BY (status = 'Pending') DESC, requested_date, requested_time",
+        [brgy_id($barangay), vr_today()->format('Y-m-d')]
+    );
+    $pending = count(array_filter($rows, fn($r) => $r['status'] === 'Pending'));
+
+    echo '<div class="dash-table-head"><h2 class="dash-section">Pending &amp; Booked Vehicle Requests</h2>'
+       . '<span>' . $pending . ' pending · <a class="vr-link" href="vehicle-requests.php">Open vehicle requests &rarr;</a></span></div>';
+    echo '<div class="card dash-tablecard"><div class="table-wrap"><table class="table"><thead><tr>'
+       . '<th>Request</th><th>Passenger</th><th>Purpose</th><th>Date</th><th>Time</th><th>Status</th></tr></thead><tbody>';
+    if (!$rows) echo '<tr><td colspan="6" class="empty">No pending or upcoming requests.</td></tr>';
+    foreach ($rows as $r) {
+        echo '<tr><td>' . vr_h($r['code']) . '</td><td>' . vr_h($r['passenger'] ?: '—') . '</td><td>' . vr_h($r['purpose']) . '</td>'
+           . '<td>' . vr_h(vr_date($r['d'])) . '</td><td>' . vr_h(vr_time12($r['t'])) . '</td><td>' . vr_status_badge($r['status']) . '</td></tr>';
+    }
+    echo '</tbody></table></div></div>';
+}
+
+/**
+ * MDRRMO: requests whose day has come. With $inPage = true the buttons open the Manage
+ * pop-up on the Vehicle Requests page; otherwise they link to that page.
+ */
+function vr_render_due_panel(array $due, bool $inPage = false): void
+{
+    if (!$due) return;
+    echo '<div class="vr-notice is-danger vr-due" role="region" aria-label="Requests needing action">'
+       . '<strong>Action required: ' . count($due) . ' vehicle request' . (count($due) === 1 ? '' : 's') . ' due</strong>';
+    foreach ($due as $r) {
+        $action = $inPage
+            ? '<button type="button" class="btn btn-dark-sm" onclick="openModal(\'manageVehicle-' . (int) $r['request_id'] . '\')">Manage</button>'
+            : '<a class="btn btn-dark-sm" href="vehicle-requests.php">Manage</a>';
+        echo '<div class="vr-due-row"><span>' . vr_h($r['request_code'] . ' · Brgy. ' . $r['barangay'] . ' · ' . vr_date($r['requested_date']) . ' ' . vr_time12($r['requested_time']))
+           . '<small>' . vr_h(vr_due_text($r)) . '</small></span>' . $action . '</div>';
+    }
+    echo '</div>';
+}

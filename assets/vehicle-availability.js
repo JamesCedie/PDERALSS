@@ -22,7 +22,7 @@
     function ym(k) { return { y: +k.slice(0, 4), m: +k.slice(5, 7) - 1 }; }
     function pretty(k) { return SHORT[+k.slice(5, 7) - 1] + ' ' + (+k.slice(8, 10)) + ', ' + k.slice(0, 4); }
     function clock(h) { h = h % 24; return pad(h % 12 || 12) + ':00 ' + (h < 12 ? 'AM' : 'PM'); }
-    function slotLabel(s) { var h = +s.slice(0, 2); return clock(h) + ' – ' + clock(h + 1); }
+    function slotLabel(s) { var h = +s.slice(0, 2); return clock(h) + ' – ' + clock(h + D.hours); }
     function el(tag, cls, text) {
         var n = document.createElement(tag);
         if (cls) n.className = cls;
@@ -62,7 +62,7 @@
             cell.type = 'button';
             cell.dataset.date = k;
             cell.appendChild(el('span', 'vs-num', n));
-            if (inRange) cell.appendChild(el('span', 'vs-count', free > 0 ? free + ' open' : 'Full'));
+            if (inRange) cell.appendChild(el('span', 'vs-count', free > 0 ? free + ' open' : 'Closed'));
             if (D.mine[k]) {
                 var dots = el('span', 'vs-dots');
                 dots.appendChild(el('i', 'vs-dot s-scheduled'));
@@ -77,8 +77,8 @@
         dayList.innerHTML = '';
         var day = D.dates[selected];
         if (!day) { dayList.appendChild(el('div', 'vs-empty', 'This date is outside the booking window.')); return; }
-        var mine = {};
-        (D.mine[selected] || []).forEach(function (b) { mine[b.time] = b; });
+        var mine = D.mine[selected] || {};
+        var LABEL = { open: 'Available', pending: 'Not available · pending', booked: 'Not available · booked', closed: 'Not available' };
 
         D.slots.forEach(function (s) {
             var open = (day[s] || 0) > 0;
@@ -88,7 +88,7 @@
                 row.appendChild(el('span', 'va-mine', (mine[s].passenger || 'Your booking') + ' · ' + mine[s].code));
                 row.appendChild(el('span', 'badge ' + (CLS[mine[s].status] || 'b-gray'), mine[s].status));
             } else {
-                row.appendChild(el('span', 'va-tag ' + (open ? 'ok' : 'no'), open ? 'Available' : 'Unavailable'));
+                row.appendChild(el('span', 'va-tag ' + (open ? 'ok' : 'no'), LABEL[D.state[selected][s]]));
             }
             dayList.appendChild(row);
         });

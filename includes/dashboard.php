@@ -974,6 +974,7 @@ function dash_render_md(array $ctx): void
     $noEv  = 'No disaster event selected.';
 
     dash_attention_strip($ctx);
+    vr_render_due_panel(vr_due_requests());
     dash_event_bar($ctx, 'Municipality Overview');
     dash_live_card($ctx, true, dash_n(min($m['reporting'], count($names))) . ' / ' . dash_n(count($names)));
 
@@ -1139,8 +1140,10 @@ function dash_render_sw(array $ctx): void
     echo '</div>';
     echo '</div>';
 
-    // Today's vehicle trips for this barangay (the availability calendar now lives on the Vehicle Requests page)
+    // Vehicle requests for this barangay: what is pending / booked, today's trips, and free time slots.
+    vr_render_sw_requests($b);
     vr_render_today_schedule($b);
+    vr_render_availability_calendar($b);
 
     // Row 2: evacuees over time
     echo '<div class="dash-row">';

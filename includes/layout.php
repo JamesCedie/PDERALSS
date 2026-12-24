@@ -42,7 +42,9 @@ function page_start($title = 'LGU Disaster Management System', $subtitle = null,
     // Damage Assessment (incl. Submit Assessment) is MD Officer only; Social Workers don't get it in the tree.
     if ($isSocialWorker) unset($eventSubPages['damage-assessment.php']);
     $inEventTree = isset($eventSubPages[$current]);
-    $navCurrent  = $inEventTree ? 'disasters.php' : $current;
+    // MD: Vehicle Management sits under Vehicle Requests.
+    $inVehicleTree = !$isSocialWorker && in_array($current, ['vehicle-requests.php', 'vehicle-management.php'], true);
+    $navCurrent  = $inEventTree ? 'disasters.php' : ($current === 'vehicle-management.php' ? 'vehicle-requests.php' : $current);
     // Keep the chosen disaster event in the tree links. Social Workers fall back to the latest Active event.
     $treeEventId = (int) ($_GET['event_id'] ?? 0);
     if (!$treeEventId && $inEventTree && $isSocialWorker && function_exists('db_select_one')) {
@@ -112,6 +114,11 @@ function page_start($title = 'LGU Disaster Management System', $subtitle = null,
                         <a href="<?= $item[0] ?>" class="<?= $navCurrent === $item[0] ? 'active' : '' ?>">
                             <span><?= htmlspecialchars($item[1]) ?></span>
                         </a>
+                        <?php if ($item[0] === 'vehicle-requests.php' && $inVehicleTree): ?>
+                            <div class="nav-tree" role="group" aria-label="Vehicle sections">
+                                <a href="vehicle-management.php" class="nav-tree-item is-last <?= $current === 'vehicle-management.php' ? 'active' : '' ?>"><span>Vehicle Management</span></a>
+                            </div>
+                        <?php endif; ?>
                         <?php if ($item[0] === 'disasters.php' && $inEventTree): ?>
                             <div class="nav-tree" role="group" aria-label="Disaster event sections">
                                 <?php $last = array_key_last($eventSubPages); foreach ($eventSubPages as $file => $label): ?>

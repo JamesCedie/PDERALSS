@@ -12,7 +12,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
     $error = null;
 
     $purpose   = $_POST['purpose'] ?? '';
-    $passenger = trim(preg_replace('/\s+/u', ' ', (string) ($_POST['passenger_name'] ?? '')));
+    // The dropdown sends a person key; the name always comes from this barangay's household records.
+    $people    = vr_people((int) ($currentUser['barangay_id'] ?? 0));
+    $passenger = $people[(string) ($_POST['passenger_key'] ?? '')]['name'] ?? '';
     $hospital  = filter_var($_POST['hospital_id'] ?? '', FILTER_VALIDATE_INT);
     $date      = vr_parse_date($_POST['requested_date'] ?? '');
     $slot      = (string) ($_POST['requested_time'] ?? '');
@@ -27,8 +29,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
         $error = 'Your account has no barangay assigned. Please contact an MDRRMO Officer.';
     } elseif (!in_array($purpose, VR_PURPOSES, true)) {
         $error = 'Please select a purpose.';
-    } elseif (!preg_match('/^[\p{L}\p{M}][\p{L}\p{M} .\'\-]{1,99}$/u', $passenger)) {
-        $error = 'Enter the passenger name (letters only, 2 to 100 characters).';
+    } elseif ($passenger === '') {
+        $error = 'Please select a registered household head or member as the passenger.';
     } elseif (!$hospitalOk) {
         $error = 'Please select a hospital.';
     } elseif ($date === null) {
@@ -47,11 +49,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
             $pdo = db();
             $pdo->beginTransaction();
             // Serialize bookings for this slot so two people cannot take the last place at once.
-            db_query('SELECT pg_advisory_xact_lock(hashtext(?))', ["vr:{$date} {$slot}"]);
+            db_query('SELECT pg_advisory_xact_lock(hashtext(?))', ["vr:{$date}"]);
+            // One request at a time per barangay, so the same passenger can't be booked twice at once.
+            db_query('SELECT pg_advisory_xact_lock(hashtext(?))', ["vr:brgy:" . (int) $currentUser['barangay_id']]);
+            $busy = vr_busy_passengers((int) $currentUser['barangay_id'])[person_norm($passenger)] ?? null;
 
-            if (!vr_slot_available($date, $slot)) {
+            if ($busy) {
                 $pdo->rollBack();
-                $_SESSION['flash_error'] = 'That date and time is no longer available. Please choose another slot.';
+                $_SESSION['flash_error'] = "{$passenger} already has a vehicle request ({$busy['code']}, {$busy['status']}).";
+            } elseif (!vr_slot_available($date, $slot)) {
+                $pdo->rollBack();
+                $_SESSION['flash_error'] = 'That date and time is not available (already requested, booked, or closed). Please choose another slot.';
             } else {
                 $row = db_insert('vehicle_requests', [
                     'barangay_id'    => (int) $currentUser['barangay_id'],
@@ -143,6 +151,11 @@ $requests = db_query(
     $scopeArg
 )->fetchAll();
 $hospitals = vr_hospitals();
+$households = [];
+$busy       = vr_busy_passengers((int) ($currentUser['barangay_id'] ?? 0));
+foreach (vr_people((int) ($currentUser['barangay_id'] ?? 0)) as $p) $households[$p['household_id']][] = $p;
+// Pending requests first, so what is still waiting is always visible.
+usort($requests, fn($a, $b) => ($b['status'] === 'Pending') <=> ($a['status'] === 'Pending'));
 $avail     = $barangay !== '' ? vr_availability() : ['today' => vr_today()->format('Y-m-d'), 'slots' => VR_TIME_SLOTS, 'dates' => []];
 $visible  = 5;
 ?>
@@ -240,7 +253,14 @@ $visible  = 5;
             </div>
             <div class="field">
                 <label for="vrPassenger">Passenger name</label>
-                <input type="text" name="passenger_name" id="vrPassenger" maxlength="100" placeholder="Enter passenger name" autocomplete="off" required>
+                <select name="passenger_key" id="vrPassenger" required <?= $households ? '' : 'disabled' ?>>
+                    <option value="" disabled selected><?= $households ? 'Select passenger' : 'No registered households yet' ?></option>
+                    <?php foreach ($households as $members): ?>
+                        <optgroup label="Household of <?= vr_h($members[0]['household']) ?>">
+                            <?php foreach ($members as $p): ?><?php $b = $busy[person_norm($p['name'])] ?? null; ?><option value="<?= vr_h($p['key']) ?>" <?= $b ? 'disabled' : '' ?>><?= vr_h($p['name'] . ' (' . $p['relationship'] . ')' . ($b ? ' · already requested, ' . $b['code'] : '')) ?></option><?php endforeach; ?>
+                        </optgroup>
+                    <?php endforeach; ?>
+                </select>
             </div>
             <div class="field">
                 <label for="vrHospital">Hospital</label>
@@ -329,7 +349,7 @@ $visible  = 5;
                     </div>
                     <div class="field">
                         <label for="cr-<?= (int) $r['request_id'] ?>">Reason (optional)</label>
-                        <input type="text" id="cr-<?= (int) $r['request_id'] ?>" name="cancel_reason" maxlength="200" placeholder="e.g. Wrong passenger name">
+                        <input type="text" id="cr-<?= (int) $r['request_id'] ?>" name="cancel_reason" maxlength="200" placeholder="e.g. Wrong passenger selected">
                     </div>
                     <button type="submit" class="btn btn-reject">Cancel booking</button>
                 </form>

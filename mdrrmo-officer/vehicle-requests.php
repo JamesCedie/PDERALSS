@@ -43,72 +43,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revie
     $success  = null;
 
     $transitions = [
-        'approve'  => ['from' => ['Pending'],             'to' => 'Approved',  'vehicle' => true],
-        'reject'   => ['from' => ['Pending', 'Approved'], 'to' => 'Rejected',  'vehicle' => false],
-        'schedule' => ['from' => ['Approved'],            'to' => 'Scheduled', 'vehicle' => true],
-        'complete' => ['from' => ['Scheduled'],           'to' => 'Completed', 'vehicle' => false],
+        'approve'  => ['from' => ['Pending'],                          'to' => 'Approved',  'vehicle' => true],
+        'reject'   => ['from' => ['Pending', 'Approved', 'Scheduled'], 'to' => 'Rejected',  'vehicle' => false],
+        'schedule' => ['from' => ['Approved'],                         'to' => 'Scheduled', 'vehicle' => true],
+        'reassign' => ['from' => ['Approved', 'Scheduled'],            'to' => null,        'vehicle' => true],  // status unchanged
+        'complete' => ['from' => ['Scheduled'],                        'to' => 'Completed', 'vehicle' => false],
     ];
-
-    $req   = $id > 0 ? db_select_one('vehicle_requests', 'request_id = ?', [$id]) : null;
-    $clash = null;
-
-    // Don't double-book a vehicle in the same date + time slot.
-    if ($req && isset($transitions[$decision]) && $transitions[$decision]['vehicle'] && $vehicle !== null) {
-        $timeSql = $req['requested_time'] ? 'requested_time = CAST(? AS time)' : 'requested_time IS NULL';
-        $args    = [$vehicle, $req['requested_date']];
-        if ($req['requested_time']) $args[] = substr($req['requested_time'], 0, 5);
-        $args[]  = $id;
-        $clash = db_select_one(
-            'vehicle_requests',
-            "vehicle_number = ? AND requested_date = ? AND {$timeSql} AND status IN ('Approved','Scheduled') AND request_id <> ?",
-            $args,
-            'request_code'
-        );
-    }
 
     if (!vr_csrf_valid()) {
         $error = 'Your session expired. Please try again.';
-    } elseif (!$req) {
-        $error = 'Vehicle request not found.';
     } elseif (!isset($transitions[$decision])) {
         $error = 'Unknown action.';
-    } elseif (!in_array($req['status'], $transitions[$decision]['from'], true)) {
-        $error = "{$req['request_code']} is already {$req['status']} — it can't be changed that way.";
-    } elseif ($transitions[$decision]['vehicle'] && $vehicle === null) {
-        $error = 'Enter a vehicle number from 0 to 9 first.';
-    } elseif ($clash) {
-        $error = sprintf('MD-%02d is already assigned to %s in that time slot.', $vehicle, $clash['request_code']);
     } else {
-        $t    = $transitions[$decision];
-        $data = [
-            'status'      => $t['to'],
-            'reviewed_by' => $officerId,
-            'reviewed_at' => gmdate('c'),
-            'updated_at'  => gmdate('c'),
-        ];
-        if ($t['vehicle'])           $data['vehicle_number'] = $vehicle;
-        if ($decision === 'reject')  $data['vehicle_number'] = null;
-
-        $in = implode(',', array_fill(0, count($t['from']), '?'));
+        $t   = $transitions[$decision];
+        $pdo = db();
+        $pdo->beginTransaction();
         try {
-            $changed = db_update('vehicle_requests', $data, "request_id = ? AND status IN ({$in})", array_merge([$id], $t['from']));
-        } catch (PDOException $e) {
-            if ($e->getCode() !== '23505') throw $e;   // unique_violation: vehicle already used in this slot
-            $changed = -1;
-        }
+            $req = $id > 0 ? db_select_one('vehicle_requests', 'request_id = ?', [$id]) : null;
+            if ($req) {
+                // One decision at a time per day, so two approvals can't land on the same window.
+                db_query('SELECT pg_advisory_xact_lock(hashtext(?))', ['vr:' . substr($req['requested_date'], 0, 10)]);
+                $req = db_select_one('vehicle_requests', 'request_id = ?', [$id]);   // re-read after the lock
+            }
+            $date = $req ? substr($req['requested_date'], 0, 10) : '';
+            $time = $req['requested_time'] ?? null;
 
-        if ($changed === -1) {
+            if (!$req) {
+                $error = 'Vehicle request not found.';
+            } elseif (!in_array($req['status'], $t['from'], true)) {
+                $error = "{$req['request_code']} is already {$req['status']} — it can't be changed that way.";
+            } elseif ($t['vehicle']) {
+                if ($vehicle === null) {
+                    $error = 'Select an available vehicle first.';
+                } elseif ((vr_vehicles()[$vehicle]['status'] ?? '') !== 'Available') {
+                    $error = sprintf('MD-%02d is not available and cannot be deployed.', $vehicle);
+                } elseif (vr_slot_ended($date, $time)) {
+                    $error = "The schedule of {$req['request_code']} has already passed. It can only be rejected.";
+                } elseif ($taken = vr_find_overlap($date, $time, VR_TAKEN_STATUSES, $id)) {
+                    $error = "That date and time is already approved for {$taken['request_code']}. Reject this request or ask the Social Worker to pick another slot.";
+                } elseif ($clash = vr_find_overlap($date, $time, VR_TAKEN_STATUSES, $id, $vehicle)) {
+                    $error = sprintf('MD-%02d is already assigned to %s in that time slot.', $vehicle, $clash['request_code']);
+                } elseif ($decision === 'approve' && $date > vr_today()->format('Y-m-d')
+                          && array_filter(vr_due_requests(), fn($r) => $r['status'] === 'Pending')) {
+                    $error = 'Approve or reject the pending requests that are already due before approving future ones.';
+                }
+            }
+
+            if ($error === null) {
+                $data = ['reviewed_by' => $officerId, 'reviewed_at' => gmdate('c'), 'updated_at' => gmdate('c')];
+                if ($t['to'])                $data['status'] = $t['to'];
+                if ($t['vehicle'])           $data['vehicle_number'] = $vehicle;
+                if ($decision === 'reject')  $data['vehicle_number'] = null;
+
+                $in = implode(',', array_fill(0, count($t['from']), '?'));
+                if (db_update('vehicle_requests', $data, "request_id = ? AND status IN ({$in})", array_merge([$id], $t['from'])) === 0) {
+                    $error = "{$req['request_code']} was just updated by someone else. Please review it again.";
+                } else {
+                    $label   = $vehicle !== null ? sprintf('MD-%02d', $vehicle) : '';
+                    $success = match ($decision) {
+                        'approve'  => "{$req['request_code']} approved and assigned to {$label}.",
+                        'reject'   => "{$req['request_code']} rejected.",
+                        'schedule' => "{$req['request_code']} scheduled with {$label}.",
+                        'reassign' => "{$req['request_code']} reassigned to {$label}.",
+                        'complete' => "{$req['request_code']} marked as completed.",
+                    };
+                }
+            }
+            $pdo->commit();
+        } catch (PDOException $e) {
+            $pdo->rollBack();
+            if ($e->getCode() !== '23505') throw $e;   // unique_violation: vehicle already used in this slot
+            $success = null;
             $error = 'That vehicle number was just assigned to another request in the same time slot.';
-        } elseif ($changed === 0) {
-            $error = "{$req['request_code']} was just updated by someone else. Please review it again.";
-        } else {
-            $label   = $vehicle !== null ? sprintf('MD-%02d', $vehicle) : '';
-            $success = match ($decision) {
-                'approve'  => "{$req['request_code']} approved and assigned to {$label}.",
-                'reject'   => "{$req['request_code']} rejected.",
-                'schedule' => "{$req['request_code']} scheduled with {$label}.",
-                'complete' => "{$req['request_code']} marked as completed.",
-            };
         }
     }
 
@@ -156,12 +162,19 @@ $requests = db_query(
 
 $counts    = vr_status_counts();
 $totalAll  = (int) db_query('SELECT COUNT(*) FROM vehicle_requests')->fetchColumn();
+$fleet     = vr_vehicles();
+$due       = vr_due_requests();
+$pendingDue = array_filter($due, fn($r) => $r['status'] === 'Pending');
+// Manage pop-ups are needed for the listed rows and for every due request.
+$modalRows = array_column(array_merge($due, $requests), null, 'request_id');
 $filtering = $f['q'] !== '' || $f['status'] !== '' || $f['purpose'] !== '' || $f['date'] !== '';
 ?>
 
 <div class="vr-page">
     <?php if ($successMsg): ?><div class="alert alert-success mb"><?= vr_h($successMsg) ?></div><?php endif; ?>
     <?php if ($errorMsg): ?><div class="alert alert-danger mb"><?= vr_h($errorMsg) ?></div><?php endif; ?>
+
+    <?php vr_render_due_panel($due, true); ?>
 
     <div class="vr-section-title">Request Summary</div>
     <div class="grid g4 md-stats">
@@ -250,10 +263,22 @@ $filtering = $f['q'] !== '' || $f['status'] !== '' || $f['purpose'] !== '' || $f
 </div>
 
 <!-- Manage modals -->
-<?php foreach ($requests as $r):
+<?php foreach ($modalRows as $r):
     $mid      = 'manageVehicle-' . (int) $r['request_id'];
     $status   = $r['status'];
-    $editable = in_array($status, ['Pending', 'Approved'], true);
+    $editable = in_array($status, VR_ACTIVE_STATUSES, true);
+    $rDate    = substr($r['requested_date'], 0, 10);
+    $ended    = $editable && vr_slot_ended($rDate, $r['requested_time']);
+    $taken    = $editable ? vr_find_overlap($rDate, $r['requested_time'], VR_TAKEN_STATUSES, (int) $r['request_id']) : null;
+    $current  = $r['vehicle_number'] !== null ? (int) $r['vehicle_number'] : null;
+    $vehicleDown = $editable && $current !== null && ($fleet[$current]['status'] ?? '') !== 'Available';
+    $mustWait = $status === 'Pending' && $pendingDue && $rDate > vr_today()->format('Y-m-d');
+    $notice   = null;
+    if ($ended)           $notice = $status === 'Scheduled' ? 'The trip time is over. Mark it completed, or reject it if the trip did not happen.' : 'The schedule has passed. This request can only be rejected.';
+    elseif ($taken)       $notice = "This date and time is already approved for {$taken['request_code']}. It cannot be approved again.";
+    elseif ($vehicleDown) $notice = sprintf('MD-%02d is no longer available. Choose another vehicle and click Change vehicle.', $current);
+    elseif ($mustWait)    $notice = 'Decide the pending requests that are already due before approving this one.';
+    $blocked  = ($status !== 'Scheduled' && ($ended || $taken || $mustWait || ($status === 'Approved' && $vehicleDown)));
     $primary  = ['Pending' => ['approve', 'Approve'], 'Approved' => ['schedule', 'Schedule'], 'Scheduled' => ['complete', 'Mark completed']][$status] ?? null;
 ?>
     <div id="<?= $mid ?>" class="modal">
@@ -278,11 +303,17 @@ $filtering = $f['q'] !== '' || $f['status'] !== '' || $f['purpose'] !== '' || $f
                 <div class="field full">
                     <label>Vehicle Number</label>
                     <?php if ($editable): ?>
-                        <input type="number" name="vehicle_number" min="0" max="9" step="1" inputmode="numeric" value="<?= $r['vehicle_number'] !== null ? (int) $r['vehicle_number'] : '' ?>" placeholder="Enter vehicle number (0–9)">
+                        <select name="vehicle_number">
+                            <option value="">Select vehicle</option>
+                            <?php foreach ($fleet as $n => $v): $ok = $v['status'] === 'Available'; ?>
+                                <option value="<?= $n ?>" <?= $ok ? '' : 'disabled' ?> <?= $ok && $current === $n ? 'selected' : '' ?>><?= vr_h(sprintf('MD-%02d', $n) . ' · ' . $v['status']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
                     <?php else: ?>
                         <div class="vr-readonly"><?= vr_vehicle_label($r) !== '' ? vr_h(vr_vehicle_label($r)) : '<span class="vr-muted">None</span>' ?></div>
                     <?php endif; ?>
                 </div>
+                <?php if ($notice): ?><div class="vr-notice is-warning full"><?= vr_h($notice) ?></div><?php endif; ?>
                 <div class="field full"><label>Purpose</label><div class="vr-readonly"><?= vr_h($r['purpose']) ?></div></div>
                 <div class="field"><label>Passenger name</label><div class="vr-readonly"><?= $r['passenger_name'] ? vr_h($r['passenger_name']) : '<span class="vr-muted">—</span>' ?></div></div>
                 <div class="field"><label>Hospital</label><div class="vr-readonly"><?= $r['hospital_name'] ? vr_h($r['hospital_name']) : '<span class="vr-muted">—</span>' ?></div></div>
@@ -298,8 +329,11 @@ $filtering = $f['q'] !== '' || $f['status'] !== '' || $f['purpose'] !== '' || $f
                         <button type="submit" name="decision" value="reject" formnovalidate class="btn btn-reject" data-confirm="Reject <?= vr_h($r['request_code']) ?>?" data-confirm-title="Reject request" data-confirm-ok="Reject" data-confirm-style="danger">Reject</button>
                     <?php endif; ?>
                     <button type="button" class="btn btn-light" onclick="closeModal('<?= $mid ?>')"><?= $primary ? 'Cancel' : 'Close' ?></button>
+                    <?php if (in_array($status, ['Approved', 'Scheduled'], true) && !$ended): ?>
+                        <button type="submit" name="decision" value="reassign" class="btn btn-light">Change vehicle</button>
+                    <?php endif; ?>
                     <?php if ($primary): ?>
-                        <button type="submit" name="decision" value="<?= $primary[0] ?>" class="btn btn-primary"><?= $primary[1] ?></button>
+                        <button type="submit" name="decision" value="<?= $primary[0] ?>" class="btn btn-primary" <?= $blocked ? 'disabled' : '' ?>><?= $primary[1] ?></button>
                     <?php endif; ?>
                 </div>
             </form>

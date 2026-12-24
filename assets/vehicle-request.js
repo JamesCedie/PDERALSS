@@ -42,7 +42,7 @@
     }
     function slotLabel(s) {
         var h = +s.slice(0, 2);
-        return clock(h) + ' – ' + clock(h + 1);
+        return clock(h) + ' – ' + clock(h + A.hours);
     }
     function showError(msg) {
         if (!errBox) return;
@@ -110,7 +110,8 @@
             var text = document.createElement('span'); text.textContent = slotLabel(s);
             var tag = document.createElement('span');
             tag.className = 'vr-slot-tag ' + (open ? 'ok' : 'no');
-            tag.textContent = open ? 'Available' : 'Unavailable';
+            var st = ((A.state || {})[selected] || {})[s];
+            tag.textContent = open ? 'Available' : (st === 'pending' ? 'Not available · pending' : st === 'booked' ? 'Not available · booked' : 'Not available');
             row.appendChild(radio); row.appendChild(text); row.appendChild(tag);
             slotRows.appendChild(row);
         });
@@ -136,7 +137,7 @@
     form.addEventListener('submit', function (e) {
         var msg = '';
         if (!document.getElementById('vrPurpose').value) msg = 'Please select a purpose.';
-        else if (!document.getElementById('vrPassenger').value.trim()) msg = 'Enter the passenger name.';
+        else if (!document.getElementById('vrPassenger').value.trim()) msg = 'Please select a passenger.';
         else if (!document.getElementById('vrHospital').value) msg = 'Please select a hospital.';
         else if (!dateInput.value) msg = 'Please select an available date.';
         else if (!form.querySelector('input[name="requested_time"]:checked')) msg = 'Please select a time slot.';
